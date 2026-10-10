@@ -197,6 +197,7 @@ Choices that are simpler than the spec above; revisit only if a measurement asks
 - **The cache is trimmed at app start** (LRU by bytes, 200 MB) instead of a WorkManager job.
 - **Search v1 is ref jump only** (`/v1/resolve`); the Today tab waits for `/v1/calendar` (Phase 7).
 - **Text is always fetched in both languages**, so switching layout needs no request.
+- **Interface language** (2026-10-11): English and Hebrew string resources; the app follows the device language, and Android 13+ users can pick a per-app language in system settings (`localeConfig`). There's no in-app picker yet (below Android 13 it would need AppCompat). Bilingual data (titles, descriptions) shows the interface language first. Book category names are still English only; the text's default layout doesn't follow the interface language yet.
 
 ## 11. Testing
 - **Unit:** the ref parser against the **shared server test vectors**, the HTML parser, gematria, niqqud stripping, and repositories (fake API + in-memory Room).
