@@ -1,0 +1,312 @@
+// Package api serves the read-only HTTP API (docs/SERVER_SPEC.md §6).
+package api
+
+import (
+	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"sefaria/internal/catalog"
+	"sefaria/internal/corpus"
+	"sefaria/internal/ref"
+)
+
+// MaxSegments is the largest text response without ?full=1.
+const MaxSegments = 2000
+
+type Server struct {
+	c        *corpus.Corpus
+	etag     string
+	toc      []byte
+	manifest []byte
+}
+
+func New(c *corpus.Corpus) (http.Handler, error) {
+	s := &Server{c: c, etag: `"` + c.Catalog.BuildID + `"`}
+	var err error
+	if s.toc, err = os.ReadFile(filepath.Join(c.Dir, "toc.json")); err != nil {
+		return nil, err
+	}
+	if s.manifest, err = os.ReadFile(filepath.Join(c.Dir, "manifest.json")); err != nil {
+		return nil, err
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
+	mux.HandleFunc("GET /v1/manifest", s.raw(func() []byte { return s.manifest }))
+	mux.HandleFunc("GET /v1/toc", s.raw(func() []byte { return s.toc }))
+	mux.HandleFunc("GET /v1/books/{title}", s.book)
+	mux.HandleFunc("GET /v1/text/{ref}", s.text)
+	mux.HandleFunc("GET /v1/resolve", s.resolve)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such endpoint")
+	})
+	return logRequests(mux), nil
+}
+
+// ---- endpoints ----
+
+func (s *Server) raw(body func() []byte) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { s.send(w, r, http.StatusOK, body()) }
+}
+
+type versionInfo struct {
+	ID      int    `json:"id"`
+	Lang    string `json:"lang"`
+	Title   string `json:"title"`
+	He      string `json:"he,omitempty"`
+	License string `json:"license,omitempty"`
+	Source  string `json:"source,omitempty"`
+	Default bool   `json:"default,omitempty"`
+	Filled  int    `json:"filled"`
+}
+
+func publicVersion(v *catalog.Version) versionInfo {
+	return versionInfo{v.ID, v.Lang, v.Title, v.He, v.License, v.Source, v.Default, v.Filled}
+}
+
+func (s *Server) book(w http.ResponseWriter, r *http.Request) {
+	b := s.c.Catalog.BookByTitle(r.PathValue("title"))
+	if b == nil {
+		s.fail(w, r, http.StatusNotFound, "book_not_found", "unknown book "+strconv.Quote(r.PathValue("title")))
+		return
+	}
+	vs := make([]versionInfo, len(b.Versions))
+	for i, v := range b.Versions {
+		vs[i] = publicVersion(v)
+	}
+	s.json(w, r, struct {
+		*catalog.Book
+		Versions []versionInfo `json:"versions"` // shadows the internal version fields
+	}{b, vs})
+}
+
+type textSection struct {
+	Ref   string   `json:"ref"`
+	HeRef string   `json:"he_ref"`
+	First int      `json:"first"` // number of the first segment in this section
+	He    []string `json:"he,omitempty"`
+	En    []string `json:"en,omitempty"`
+}
+
+func (s *Server) text(w http.ResponseWriter, r *http.Request) {
+	rf, start, end, ok := s.parse(w, r, r.PathValue("ref"))
+	if !ok {
+		return
+	}
+	if end-start > MaxSegments && r.URL.Query().Get("full") != "1" {
+		s.fail(w, r, http.StatusBadRequest, "too_large",
+			"ref has "+strconv.Itoa(end-start)+" segments; request a smaller ref or pass full=1")
+		return
+	}
+	b := rf.Book
+	versions := map[string]*catalog.Version{}
+	for _, lang := range strings.Split(cmpOr(r.URL.Query().Get("lang"), "he"), ",") {
+		if lang != "he" && lang != "en" {
+			s.fail(w, r, http.StatusBadRequest, "bad_param", "lang must be he, en or he,en")
+			return
+		}
+		v := b.DefaultVersion(lang)
+		if id := r.URL.Query().Get(lang); id != "" {
+			if v = versionByID(b, lang, id); v == nil {
+				s.fail(w, r, http.StatusNotFound, "version_not_found", "no "+lang+" version "+id+" in "+b.Title)
+				return
+			}
+		}
+		if v != nil {
+			versions[lang] = v
+		}
+	}
+
+	var sections []textSection
+	for slot := start; slot < end; {
+		seg := ref.At(b, slot)
+		sec := seg.Section()
+		_, secEnd, _ := sec.Slots()
+		chunkEnd := min(secEnd, end)
+		ts := textSection{Ref: sec.URL(), HeRef: sec.Hebrew(), First: 1}
+		if len(seg.Sections) > 0 {
+			ts.First = seg.Sections[len(seg.Sections)-1] + 1
+		}
+		if v := versions["he"]; v != nil {
+			ts.He = s.c.Segments(v, slot, chunkEnd)
+		}
+		if v := versions["en"]; v != nil {
+			ts.En = s.c.Segments(v, slot, chunkEnd)
+		}
+		sections = append(sections, ts)
+		slot = chunkEnd
+	}
+
+	resp := struct {
+		Ref      string                 `json:"ref"`
+		HeRef    string                 `json:"he_ref"`
+		Book     string                 `json:"book"`
+		Versions map[string]versionInfo `json:"versions"`
+		Sections []textSection          `json:"sections"`
+		Prev     *string                `json:"prev"`
+		Next     *string                `json:"next"`
+	}{Ref: rf.URL(), HeRef: rf.Hebrew(), Book: b.Title, Versions: map[string]versionInfo{}, Sections: sections}
+	for lang, v := range versions {
+		resp.Versions[lang] = publicVersion(v)
+	}
+	if start > 0 {
+		p := ref.At(b, start-1).Section().URL()
+		resp.Prev = &p
+	}
+	if end < b.Slots {
+		n := ref.At(b, end).Section().URL()
+		resp.Next = &n
+	}
+	s.json(w, r, resp)
+}
+
+func versionByID(b *catalog.Book, lang, id string) *catalog.Version {
+	n, err := strconv.Atoi(id)
+	if err != nil {
+		return nil
+	}
+	for _, v := range b.Versions {
+		if v.ID == n && v.Lang == lang {
+			return v
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	if q == "" {
+		s.fail(w, r, http.StatusBadRequest, "bad_param", "missing q")
+		return
+	}
+	rf, _, _, ok := s.parse(w, r, q)
+	if !ok {
+		return
+	}
+	kind := "segment"
+	switch {
+	case rf.IsRange():
+		kind = "range"
+	case len(rf.Sections) == 0 && rf.Node == rf.Book.Root:
+		kind = "book"
+	case len(rf.Sections) == 0:
+		kind = "node"
+	case len(rf.Sections) < len(rf.Node.AddressTypes):
+		kind = "section"
+	}
+	s.json(w, r, map[string]string{"ref": rf.URL(), "human": rf.Human(), "he_ref": rf.Hebrew(), "book": rf.Book.Title, "kind": kind})
+}
+
+// parse resolves a ref and its slot range, writing an error response on failure.
+func (s *Server) parse(w http.ResponseWriter, r *http.Request, input string) (ref.Ref, int, int, bool) {
+	rf, err := ref.Parse(s.c.Catalog, input)
+	if err == nil {
+		var start, end int
+		if start, end, err = rf.Slots(); err == nil {
+			return rf, start, end, true
+		}
+	}
+	switch {
+	case errors.Is(err, ref.ErrUnknownTitle):
+		s.fail(w, r, http.StatusNotFound, "ref_not_found", err.Error())
+	case errors.Is(err, catalog.ErrOutOfRange):
+		s.fail(w, r, http.StatusNotFound, "ref_out_of_range", input+": "+err.Error())
+	default:
+		s.fail(w, r, http.StatusBadRequest, "bad_ref", err.Error())
+	}
+	return ref.Ref{}, 0, 0, false
+}
+
+// ---- response helpers ----
+
+func (s *Server) json(w http.ResponseWriter, r *http.Request, v any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false) // texts contain HTML; keep it readable
+	if err := enc.Encode(v); err != nil {
+		s.fail(w, r, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.send(w, r, http.StatusOK, buf.Bytes())
+}
+
+func (s *Server) fail(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	body, _ := json.Marshal(map[string]any{"error": map[string]string{"code": code, "message": msg}})
+	w.Header().Set("Cache-Control", "no-store")
+	s.write(w, r, status, body)
+}
+
+// send writes a cacheable 200 response: the ETag is the build id.
+func (s *Server) send(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	h := w.Header()
+	h.Set("ETag", s.etag)
+	h.Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
+	if r.Header.Get("If-None-Match") == s.etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	s.write(w, r, status, body)
+}
+
+func (s *Server) write(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	h := w.Header()
+	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("X-Build-Id", s.c.Catalog.BuildID)
+	h.Set("Vary", "Accept-Encoding")
+	if len(body) > 1024 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		h.Set("Content-Encoding", "gzip")
+		w.WriteHeader(status)
+		gz := gzipPool.Get().(*gzip.Writer)
+		gz.Reset(w)
+		gz.Write(body)
+		gz.Close()
+		gzipPool.Put(gz)
+		return
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.WriteHeader(status)
+	w.Write(body)
+}
+
+// gzip writers are expensive to allocate (compressor state), so reuse them.
+var gzipPool = sync.Pool{New: func() any {
+	gz, _ := gzip.NewWriterLevel(nil, gzip.BestSpeed)
+	return gz
+}}
+
+func cmpOr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
+}
+
+// ---- logging ----
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func logRequests(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(sw, r)
+		slog.Info("request", "method", r.Method, "path", r.URL.RequestURI(), "status", sw.status, "ms", float64(time.Since(start).Microseconds())/1000)
+	})
+}

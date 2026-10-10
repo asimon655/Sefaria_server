@@ -1,0 +1,196 @@
+# Android App Specification — v1
+
+_Status: draft for review. Companion docs: [ASSESSMENT.md](ASSESSMENT.md), [SERVER_SPEC.md](SERVER_SPEC.md), [ROADMAP.md](ROADMAP.md)._
+
+## 1. Product goals
+- A **fast, native reader** for the Jewish library: open any text within two taps or one search.
+- **Offline-first:** everything you've read stays available, and whole books can be downloaded.
+- **Hebrew-first, bilingual:** Hebrew, English, or side-by-side and stacked layouts, with correct RTL.
+- **Study tools:** connections (commentaries and cross-references), bookmarks, history, notes, and daily learning.
+- **Lean:** APK under 10 MB, cold start under 1 s on a mid-range device, smooth scrolling at 60/120 Hz.
+
+**Non-goals (v1):** accounts or sync, source sheets, social features, audio, and a tablet-specific design beyond the two-pane reader.
+
+## 2. Tech stack
+
+| Concern | Choice | Notes |
+|---|---|---|
+| Language / UI | Kotlin, Jetpack Compose, Material 3 | Already in place |
+| DI | Hilt | Already in place |
+| Navigation | Navigation Compose with **type-safe `@Serializable` routes only** | Replace the string routes |
+| Async | Coroutines + Flow | |
+| Network | OkHttp 5 + kotlinx.serialization (JSON), HTTP/2 | Base URL from config, ETag-aware cache interceptor |
+| Local DB | **Room (SQLite)** with the bundled SQLite driver | Replaces `FileCacheKv`, `FileCache` and `FileDownloadDataSource`. Also used for user data |
+| Preferences | DataStore (Proto or Preferences) | |
+| Paging | Paging 3 with **bidirectional** keys and a `RemoteMediator` | |
+| Background | WorkManager | Book downloads and cache trimming |
+| Text rendering | A custom HTML subset → `AnnotatedString` parser that runs off the main thread | Replaces `fromHtml` during composition |
+| Testing | JUnit, kotlinx-coroutines-test, Turbine, Compose UI tests, MockWebServer | |
+| Quality | Baseline profiles + Macrobenchmark | Startup and scroll |
+
+Module layout: start as a single `:app` module with clean packages, and split later if build times call for it.
+```
+org.asimon.sefaria
+  core/ref        Ref model + parser/formatter (mirrors server internal/ref; shares test vectors)
+  core/text       HTML-subset → AnnotatedString, Hebrew utils (gematria, niqqud stripping)
+  data/remote     Api (OkHttp), DTOs
+  data/local      Room DB, DAOs, pack manager
+  data/repo       Repositories (single source of truth = Room)
+  feature/library, feature/book, feature/reader, feature/connections,
+  feature/search, feature/saved, feature/settings, feature/today
+  ui/theme, ui/components
+```
+
+## 3. Information architecture
+
+Bottom navigation (four tabs): **Library · Search · Today · Saved**. Settings opens from the top-app-bar menu. The current "Account" tab is replaced, because there are no accounts in v1.
+
+```
+Library ─► Category ─► Book TOC ─► Reader ─┬─► Connections (sheet / side pane)
+                                          ├─► Version picker
+                                          └─► Display settings
+Search  ─► (ref jump) Reader | (full text) Results ─► Reader
+Today   ─► Reader                                   (calendar items)
+Saved   ─► Bookmarks | History | Notes | Downloads ─► Reader
+Deep link  sefaria-app://ref/{ref}  and  https://<host>/r/{ref}  ─► Reader
+```
+
+## 4. Screens
+
+### 4.1 Library
+- The category tree from `/v1/toc`, cached in Room and refreshed when the server's `build_id` changes. Delete the bundled 7.4 MB `tableofcontent.json` and ship a small gzipped snapshot for first launch, or none at all (show a skeleton instead).
+- Category cards show the en/he name and a short description. Books show their title and short description, plus a "downloaded" badge.
+- Content language follows the setting (he, en, or both).
+
+### 4.2 Book TOC
+- Header: title (he/en), categories, description, authors and date, and an expandable version list with licenses.
+- Structure tab:
+  - Jagged books: a grid of section numbers (chapters, simanim). Talmud uses a daf grid (`ב ג ד …` with amud a/b).
+  - Complex books: an expandable tree of nodes (Introduction, Part 1, ...).
+  - Alt structures as a second tab when present (for example **Parashot** for the Torah).
+- Actions: Continue reading (last position), Download book (size shown), Bookmark.
+
+### 4.3 Reader (the core screen)
+- **Continuous, bidirectional scroll** across sections. It opens at any ref (for example `Genesis.17.5`) with that segment scrolled into view and highlighted, then pages forward and backward using `next`/`prev`.
+- **Section headers** (`פרק יז` / `Chapter 17`, `דף ב עמוד א`) appear inline. A sticky header shows the current section.
+- **Segment rows:** a segment number (gematria in Hebrew mode), the text, and a small link-count dot (from `/v1/linkcounts`).
+- **Layouts:** Hebrew only, English only, bilingual stacked, bilingual side-by-side (tablet/landscape). Alignment is free because slot `i` is the same ref in both languages (SERVER_SPEC §4.2).
+- **Display options:** font size (pinch and slider), Hebrew font (bundled Taamey Frank / SBL Hebrew), toggles for niqqud and cantillation (stripped client-side with Unicode ranges), line spacing, and theme (light, sepia, dark).
+- **Segment tap:** select the segment and open Connections. **Long press:** copy (with the ref citation), share, bookmark, add a note.
+- **Version picker:** choose per language from the book's `versions`. Show the license and source.
+- Remember the reading position per book (book + slot ref + scroll offset), and record history.
+- **Two-pane:** on screens 600 dp or wider, Connections is a side pane instead of a bottom sheet.
+
+### 4.4 Connections
+- For the selected segment (or visible section): `/v1/links/{ref}` grouped by category (Commentary, Talmud, Halakhah, Midrash, ...) and then by book, with counts.
+- Tap a book to show the linked texts inline (`with_text=1`). Tap a linked text to open it in the Reader, either pushing it onto the back stack or replacing the pane on tablets.
+- Filter chips: by category, and "my downloaded books only" when offline.
+
+### 4.5 Search
+- One search field:
+  1. **Ref detection.** If the input parses as a ref or title (`בראשית א`, `Ber 2a`, `Shulchan Arukh OC 1:1`), the top result is "Go to …". Parsing happens locally first (from the cached title table) and falls back to `/v1/resolve`.
+  2. Autocomplete for titles (`/v1/complete`, cached recent results).
+  3. Full-text results (`/v1/search`), with filters for category and book and infinite scroll. When offline, search the FTS tables of downloaded books.
+- Keep recent searches.
+
+### 4.6 Today
+Calendar items from `/v1/calendar` (Parashat HaShavua, Haftarah, Daf Yomi, Mishnah Yomit, Rambam, Halakhah Yomit, ...), with a diaspora/Israel setting. Tapping an item opens the Reader. Optional later: a home-screen widget.
+
+### 4.7 Saved
+Tabs: **Bookmarks** (ref, preview, date), **History** (by day), **Notes** (per segment, free text), and **Downloads** (size, version, update available, delete, total storage).
+
+### 4.8 Settings
+Interface language (he/en; follows the system by default), content language, theme, font and size, Israel/diaspora, cache size limit, server URL (debug builds), downloads over Wi-Fi only, and About (licenses, data attribution, build id).
+
+## 5. Text rendering
+- The HTML subset (SERVER_SPEC §6.3.1) is parsed into `AnnotatedString` by a small tokenizer, **in the repository layer on `Dispatchers.Default`**. The `UiSegment(ref, number, he: AnnotatedString?, en: AnnotatedString?)` model is precomputed, and composables never parse.
+- `big` → 1.2em, `small` → 0.8em, `b/strong` → bold, `i/em` → italic, `br` → line break, `span.mam-spi-pe` / `mam-spi-samekh` (parasha breaks) → a styled marker, and footnotes become tappable markers that open a tooltip or sheet.
+- Bidi: set `TextDirection.Rtl` or `Ltr` per text block. Don't force `LayoutDirection.Rtl` on the whole app; follow the locale.
+- Niqqud and cantillation toggles are applied during the parse, with the variants cached per segment.
+
+## 6. Data layer
+
+### 6.1 Principles
+- **Room is the single source of truth.** The UI observes Room flows, and the network only fills Room.
+- Every remote response is stored with its `build_id`. When `/v1/manifest` reports a new `build_id`, cached sections are treated as stale and revalidated lazily with ETag (a `304` costs only a few bytes).
+- The API client returns typed results (`Result`/sealed errors) and never throws `kotlin.Error`. Errors map to UI states.
+
+### 6.2 Database schema (also the offline pack schema)
+```sql
+-- catalog
+toc(id INTEGER PK, json TEXT, build_id TEXT)
+book(title TEXT PK, he TEXT, json TEXT, build_id TEXT, downloaded INTEGER)
+version(id TEXT PK, book TEXT, lang TEXT, title TEXT, license TEXT, is_default INTEGER)
+-- text (cache + downloaded packs share this shape)
+section(book TEXT, ref TEXT, version_id TEXT, first INTEGER, segments_json TEXT,
+        etag TEXT, fetched_at INTEGER, last_access INTEGER, pinned INTEGER,
+        PRIMARY KEY(ref, version_id))
+link_cache(ref TEXT PK, json TEXT, etag TEXT, fetched_at INTEGER)
+-- user data (never evicted)
+bookmark(id PK, ref TEXT, created_at INTEGER, note TEXT)
+history(id PK, ref TEXT, book TEXT, visited_at INTEGER)
+reading_position(book TEXT PK, ref TEXT, offset INTEGER, updated_at INTEGER)
+note(id PK, ref TEXT, body TEXT, created_at INTEGER, updated_at INTEGER)
+```
+- **Cache eviction:** an LRU on `section.last_access` by total bytes (default 200 MB, configurable). `pinned = 1` (downloaded) rows are never evicted. A WorkManager job trims the cache daily, which removes the hand-rolled median-based shrink.
+- **Packs:** downloaded per book as `.sqlite.zst` from `/v1/packs`, verified by sha256, decompressed into `files/packs/<book>.sqlite`, and opened read-only. Repositories check `packs` first, then the cache, then the network.
+- **Spike (Phase 0):** confirm that FTS5 is available with the bundled SQLite driver. If it isn't, use FTS4 for both packs and the server-side pack builder.
+
+### 6.3 Repositories
+```kotlin
+interface LibraryRepository { fun toc(): Flow<Resource<Toc>>; fun book(title: String): Flow<Resource<BookMeta>> }
+interface TextRepository {
+    suspend fun section(ref: Ref, versions: VersionSelection): Resource<SectionText>
+    fun pager(start: Ref, versions: VersionSelection): Flow<PagingData<ReaderItem>> // ReaderItem = Header | Segment
+}
+interface LinksRepository { suspend fun links(ref: Ref, withText: Boolean): Resource<Connections>; suspend fun counts(section: Ref): IntArray }
+interface SearchRepository { suspend fun resolve(q: String): Ref?; fun search(q: String, filters: SearchFilters): Flow<PagingData<SearchHit>> }
+interface CalendarRepository { suspend fun today(date: LocalDate, diaspora: Boolean): List<CalendarItem> }
+interface UserDataRepository { /* bookmarks, history, notes, positions */ }
+interface PackRepository { fun available(): Flow<List<PackInfo>>; fun download(book: String): Flow<DownloadState>; suspend fun delete(book: String) }
+```
+
+### 6.4 Reader paging
+- Key = section ref. `load(Refresh)` loads the section that contains the target ref. `Append` uses `next` and `Prepend` uses `prev` (from the server response, or from the cached book schema when offline).
+- `getRefreshKey` returns the section of the anchor item, so rotation or process death restores the position.
+- Prefetch distance is one section in each direction. Items are `Header(sectionRef)` and `Segment(ref, …)` with stable keys.
+- The initial scroll to the target segment happens once after the first refresh.
+
+## 7. User data and privacy
+Everything is local (Room). There's no analytics in v1, or at most opt-in crash reporting. Backup works with Android Auto Backup for the user-data tables only (the cache is excluded via `data_extraction_rules.xml`). An optional export/import of bookmarks and notes as JSON is a later addition.
+
+## 8. Networking config
+- `BuildConfig.API_BASE_URL`: debug builds use `http://10.0.2.2:8080` (emulator) or a value overridable in Settings; release builds use `https://…`.
+- Cleartext traffic is allowed **only in debug** (a debug-only `network_security_config`).
+- OkHttp: HTTP/2, a 10 MB disk cache for small JSON (toc, book meta), timeouts of 10 s connect and 20 s read, and retry with backoff for idempotent GETs.
+
+## 9. Quality targets
+| Metric | Target |
+|---|---|
+| Cold start to Library | < 1 s (mid-range, baseline profile) |
+| Open cached chapter | < 100 ms to first segment |
+| Open uncached chapter on 4G | < 400 ms p50 |
+| Reader scroll | no janky frames > 1% (Macrobenchmark) |
+| APK size | < 10 MB (fonts included) |
+| Crash-free sessions | > 99.5% |
+
+**Accessibility:** TalkBack labels (segment refs read aloud), dynamic font size, contrast ≥ 4.5:1, and touch targets ≥ 48 dp.
+
+**Localization:** full Hebrew and English UI strings, with RTL handled by the platform.
+
+## 10. Fixes required in the existing code (before building features)
+1. Add `kotlin-serialization` to the `[plugins]` table in `libs.versions.toml`, so the Gradle sync passes.
+2. Remove `import android.R.attr.level` in `HomeScreen.kt` (the indent is a resource ID). Replace it with real tree depth.
+3. Replace `FileCacheKv`, `FileCache` and `FileDownloadDataSource` with Room (§6.2). The current code has the 64 KB `writeUTF` limit, the bucket-chain deletion bug and an infinite loop.
+4. The network layer should return typed errors instead of `throw Error(...)`.
+5. Make the base URL configurable. Don't use `localhost` on an emulator.
+6. Make paging bidirectional, with a refresh key.
+7. Parse HTML off the main thread and outside composition.
+8. Use type-safe routes everywhere, replace the Account tab with Today, and give Saved a bookmark icon.
+9. Remove the global RTL override.
+
+## 11. Testing
+- **Unit:** the ref parser against the **shared server test vectors**, the HTML parser, gematria, niqqud stripping, and repositories (fake API + in-memory Room).
+- **Integration:** MockWebServer contract tests that use JSON fixtures recorded from the real server (golden refs).
+- **UI:** Compose tests for the reader (open at a ref, scroll up and down across sections, switch layout).
+- **Performance:** Macrobenchmark for startup and reader scroll, run in CI on an emulator.

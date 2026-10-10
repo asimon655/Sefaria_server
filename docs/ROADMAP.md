@@ -1,0 +1,115 @@
+# Roadmap
+
+_Companion docs: [ASSESSMENT.md](ASSESSMENT.md), [SERVER_SPEC.md](SERVER_SPEC.md), [APP_SPEC.md](APP_SPEC.md)._
+
+Principles: **KISS** (the simplest thing that meets the target, see SERVER_SPEC §0). **Build vertical slices** (data → API → app) so something works end-to-end early. **The ref model comes first**, because everything depends on it. **Every phase ends with a measurable exit check.**
+
+Sizes: S = a few evenings, M = 1–2 weeks part-time, L = 3+ weeks part-time.
+
+```
+P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader ─► P4 Connections
+                                                         │
+                                                         ├─► P5 Offline packs
+                                                         ├─► P6 Search
+                                                         └─► P7 Today + polish + release
+```
+
+---
+
+## Phase 0: Foundations and cleanup (S)
+**Server repo**
+- [ ] Commit or stash the pending changes. Create a `prototypes` branch that keeps `kv/`, `data_index/`, `data_map/` and the Python scripts.
+- [x] New layout: `cmd/sefaria-build`, `cmd/sefaria-server`, `cmd/sefaria-check`, `internal/{ref,corpus,api}`. Fix `go.mod` (direct dependencies), and pass the data path as a flag.
+- [x] Write `internal/ref/testdata/vectors.tsv`: about 100 hand-checked refs covering Tanakh, Bavli (daf/amud, cross-daf ranges), Mishnah, Shulchan Arukh (titles with commas), a commentary with a default node, a complex book with an Introduction, and Hebrew inputs.
+- [x] Make a small dev dataset (Torah, Berakhot, Shulchan Arukh OC, Rashi on Genesis) so the dev loop doesn't need the 9 GB dump or the USB drive.
+
+**App repo**
+- [ ] The build-breaking and crashing fixes in APP_SPEC §10, items 1, 2, 4 and 5.
+- [ ] Spike: Room + bundled SQLite driver, and check that FTS5 is available.
+
+**Exit:** both projects build. `go test ./...` runs, even if the vector tests are still failing.
+
+## Phase 1: Ref model and builder v1 (L) ⭐ critical path
+- [x] `internal/ref`: the parser and formatter for URL, human and Hebrew forms, address types (Integer family + Talmud), ranges, alt titles and gematria. Add fuzz tests.
+- [x] Builder pass 1: index, categories and terms → node trees, title table and TOC.
+- [x] Builder pass 2: shapes from `texts.bson` (schema-guided traversal), union slot layout, and **version selection** (fixes the 6-versions-of-Genesis bug).
+- [x] Builder pass 3: `text.txt` (one segment per line) plus `offsets.bin`, for **Hebrew and English**, with license metadata.
+- [x] `sefaria-check`: the validation report and the golden refs.
+
+**Status (2026-10-09): done.** The full build takes 173 s and peaks at 452 MB RSS: 6,504 books, 10,636 he/en versions, `text.txt` 3.3 GB. `sefaria-check` reports 0 failures. Not done: Hebrew prefix forms beyond the basics and fuzz tests; the TOC order is heuristic.
+
+**Exit:** a full build from the dump in under 30 minutes. 0 unknown address types, 0 refs containing `default`, and the golden refs pass. The report lists the chosen default version for every book.
+
+## Phase 2: Server v1 read API (M)
+- [x] `internal/corpus`: an mmap reader and title map. Restart to switch builds.
+- [x] Endpoints: `manifest`, `toc`, `books/{title}`, `text/{ref}` (ranges, section grouping, prev/next, version params), and `resolve`.
+- [x] Errors, ETag/304, compression and `/healthz`. (`/metrics` is deferred under KISS; access logs only.)
+- [x] Benchmarks against SERVER_SPEC §6.4, and a comparison with the old `data_map` (RSS, startup time, req/s).
+- [ ] Deploy to a VPS behind Caddy with TLS.
+
+**Status (2026-10-09): done except deploy.** Measured on the full corpus (M-series laptop, `ab -k -c 32`):
+- Startup takes 570 ms.
+- A chapter or daf serves at 92–105k req/s plain and 38k req/s gzipped, with p99 ≤ 2 ms.
+- The Go heap is 133 MB (1.04 M `Shape` objects). RSS is 349 MB, which includes mmapped text pages. If RSS matters, the next step is storing leaf section counts as `[]int32` instead of one `Shape` per chapter.
+
+**Exit:** p99 under 5 ms for a chapter, RSS under 200 MB, cold start under 1 s. Contract fixtures are recorded for the app.
+
+## Phase 3: App MVP reader (L)
+- [ ] Data layer: the Room schema (APP_SPEC §6.2), the API client with typed errors and the ETag cache, and the repositories.
+- [ ] Library (TOC tree), Book TOC (chapter or daf grid, complex tree), and the Reader with bidirectional paging, open-at-ref, Hebrew/English/bilingual layouts, and font size.
+- [ ] HTML-subset parser off the main thread. Niqqud and cantillation toggles.
+- [ ] Reading position, history and bookmarks (Room). The Saved tab.
+- [ ] Settings (DataStore). Configurable server URL.
+- [ ] Kotlin ref parser that passes the shared vectors.
+
+**Exit:** you can browse to any book, open any section, and scroll up and down across the whole of Genesis and Berakhot without jank. Previously read sections open in airplane mode. Macrobenchmark meets the scroll target.
+
+## Phase 4: Connections (M)
+- [ ] Builder: links from `links.bson` → slot intervals (both directions) plus per-slot counts. The report shows the fraction of resolved refs (target: at least 98%).
+- [ ] Server: `/links/{ref}` (grouped, `with_text`) and `/linkcounts/{section}`.
+- [ ] App: link-count dots, the Connections bottom sheet or side pane, inline commentary text, and opening a linked ref in the Reader.
+
+**Exit:** tapping Genesis 1:1 shows Rashi, Ramban, Onkelos and others with correct counts, and the results match sefaria.org for 20 sampled refs.
+
+## Phase 5: Offline packs (M)
+- [ ] Builder: per-book `.sqlite.zst` packs in the app schema, with FTS tables, and a `/v1/packs` listing.
+- [ ] App: download, verify, attach, delete, and "update available" through WorkManager, with progress notifications. The Downloads tab with storage usage.
+- [ ] Repository read order: pack → cache → network.
+
+**Exit:** download Shulchan Arukh OC, enable airplane mode, and read, navigate and see its own outgoing links with no errors.
+
+## Phase 6: Search (M)
+- [ ] Builder: normalised FTS index (strip niqqud and cantillation, maqaf → space).
+- [ ] Server: `/complete` and `/search` (filters, snippets, cursor paging), with rate limits.
+- [ ] App: a unified search field (ref jump first, then titles, then full text), filters, and offline search across downloaded packs.
+- [ ] v2 (optional): Hebrew prefix-letter expansion and ranking tuning.
+
+**Exit:** `בראשית ברא` finds Genesis 1:1 first. `Ber 2a` jumps straight to the daf. p95 under 150 ms.
+
+## Phase 7: Today, polish, release (M)
+- [ ] Builder and server: `/calendar` from the dump's calendar collections (Israel and diaspora).
+- [ ] App: the Today tab, alt structures (Parashot) in Book TOC, version picker, tablet two-pane, themes, accessibility pass, baseline profiles.
+- [ ] Licensing: per-version attribution in the UI, an About screen, and a decision on CC-BY-NC versions. Pick an app name that isn't "Sefaria".
+- [ ] Play Store: signing, privacy policy (no data collected), and a closed test track.
+
+**Exit:** a closed beta with real users. The crash-free rate is above 99.5%.
+
+## Later (unscheduled)
+- Account and sync of bookmarks and notes (would be the first stateful server component; keep it a separate service).
+- Lexicon and dictionary popups (`lexicon_entry`, `word_form` are in the dump).
+- Topics, source sheets, and audio.
+- Home-screen widget for Daf Yomi or Parasha.
+- Delta updates for packs between builds.
+- iOS (if the ref and text core moves to Kotlin Multiplatform).
+
+---
+
+## Risks and mitigations
+| Risk | Mitigation |
+|---|---|
+| The ref model's edge cases (complex books, default nodes, odd link refs) consume the schedule | Test vectors first; the build report counts failures instead of crashing; allow a small, explicit unresolved-ref budget |
+| The data lives on a USB drive and the laptop is low on disk | The dev subset dataset (P0); the builder streams input, and output can go to the drive |
+| Version-selection heuristics pick a bad default | The report lists every choice, `fixups.go` overrides, and users can switch versions in the app |
+| License constraints (NC) | License metadata is kept from day one, with a builder flag to exclude by license |
+| Server and app drift on the contract | JSON fixtures recorded from the server are the app's contract tests; there's a shared ref vector file |
+| Scope creep toward full sefaria.org parity | Non-goals are listed in both specs; "Later" holds everything else |
