@@ -25,7 +25,7 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 
 **App repo**
 - [x] The build-breaking and crashing fixes in APP_SPEC §10, items 1, 2, 4 and 5. (Done by the Phase 3 rewrite; the old code is on the app's `prototype` branch.)
-- [ ] Spike: Room + bundled SQLite driver, and check that FTS5 is available. Room + bundled driver are in; the FTS5 check is `DatabaseTest.bundledSqliteHasFts5` (instrumented), not yet run on a device.
+- [x] Spike: Room + bundled SQLite driver, and check that FTS5 is available. FTS5 works (`DatabaseTest.bundledSqliteHasFts5`, passed on the API 36 emulator), so packs and offline search use FTS5.
 
 **Exit:** both projects build. `go test ./...` runs, even if the vector tests are still failing.
 
@@ -62,12 +62,13 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 - [ ] Settings (DataStore). Configurable server URL.
 - [x] Kotlin ref parser that passes the shared vectors.
 
-**Status (2026-10-11): built, not yet verified on a device.** Branch `p3-reader` in the app repo.
+**Status (2026-10-11): built and checked on an API 36 emulator against the full corpus.** Branch `p3-reader` in the app repo.
 - [x] Data layer: `Api` (typed `ApiResult`, ETag/304), Room (`cache` + user tables), cache-first repositories that revalidate lazily when the build changes and fall back to the cached copy offline.
 - [x] Library, Book TOC (chapter/daf grid, complex tree, Parashot tab, versions), Reader (bidirectional paging from the schema, open at any ref, highlight, four layouts, font size, niqqud/cantillation, themes, segment sheet with bookmark/copy/share/footnotes), Search (ref jump through `/v1/resolve`), Saved, Settings.
 - [x] Tests: 25 JVM unit tests (shared ref vectors on the Go fixture catalog, HTML parser, Hebrew, API with MockWebServer, cache logic, and contract tests on JSON recorded from the server, including prev/next computed in Kotlin vs the server's).
 - Release APK: 8.4 MB universal (about 4.3 MB per ABI).
-- Not done: running on a device or emulator (none installed), Macrobenchmark, pinch-to-zoom, bundled Hebrew font, deep links.
+- Checked by hand on the emulator: library → Torah → Genesis grid → open at chapter 17, scrolling back into 16 (prepend keeps position), the bilingual layout with footnote markers, Search `Ber 2a:5` → Berakhot 2a with line 5 highlighted, history, and **offline**: with the server stopped and the app restarted, history reopens Genesis 16:13 and scrolls into 17 from the cache.
+- Not done: Macrobenchmark scroll and startup targets (the emulator uses software GL under memory pressure, so its timings mean nothing; measure on a real phone), pinch-to-zoom, bundled Hebrew font, deep links.
 
 **Exit:** you can browse to any book, open any section, and scroll up and down across the whole of Genesis and Berakhot without jank. Previously read sections open in airplane mode. Macrobenchmark meets the scroll target.
 
