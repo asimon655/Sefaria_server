@@ -2,7 +2,10 @@ package ref
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/json"
 	"errors"
+	"flag"
 	"os"
 	"strconv"
 	"strings"
@@ -158,5 +161,27 @@ func TestAtAndSection(t *testing.T) {
 		if r.URL() != tc.seg || r.Section().URL() != tc.section {
 			t.Errorf("At(%s, %d) = %s / %s, want %s / %s", tc.book, tc.slot, r.URL(), r.Section().URL(), tc.seg, tc.section)
 		}
+	}
+}
+
+var update = flag.Bool("update", false, "rewrite testdata/fixture_catalog.json")
+
+// TestFixtureJSON keeps testdata/fixture_catalog.json (the fixture catalog in
+// the /v1/books JSON shape) in sync, so the Kotlin app tests use the same books.
+func TestFixtureJSON(t *testing.T) {
+	got, err := json.MarshalIndent(fixtureCatalog().Books, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got = append(got, '\n')
+	const path = "testdata/fixture_catalog.json"
+	if *update {
+		if err := os.WriteFile(path, got, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(path)
+	if err != nil || !bytes.Equal(got, want) {
+		t.Errorf("%s is stale; run go test ./internal/ref -run TestFixtureJSON -update", path)
 	}
 }

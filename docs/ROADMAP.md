@@ -24,8 +24,8 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 - [x] Make a small dev dataset (Torah, Berakhot, Shulchan Arukh OC, Rashi on Genesis) so the dev loop doesn't need the 9 GB dump or the USB drive.
 
 **App repo**
-- [ ] The build-breaking and crashing fixes in APP_SPEC §10, items 1, 2, 4 and 5.
-- [ ] Spike: Room + bundled SQLite driver, and check that FTS5 is available.
+- [x] The build-breaking and crashing fixes in APP_SPEC §10, items 1, 2, 4 and 5. (Done by the Phase 3 rewrite; the old code is on the app's `prototype` branch.)
+- [ ] Spike: Room + bundled SQLite driver, and check that FTS5 is available. Room + bundled driver are in; the FTS5 check is `DatabaseTest.bundledSqliteHasFts5` (instrumented), not yet run on a device.
 
 **Exit:** both projects build. `go test ./...` runs, even if the vector tests are still failing.
 
@@ -52,7 +52,7 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 - A chapter or daf serves at 92–105k req/s plain and 38k req/s gzipped, with p99 ≤ 2 ms.
 - The Go heap is 133 MB (1.04 M `Shape` objects). RSS is 349 MB, which includes mmapped text pages. If RSS matters, the next step is storing leaf section counts as `[]int32` instead of one `Shape` per chapter.
 
-**Exit:** p99 under 5 ms for a chapter, RSS under 200 MB, cold start under 1 s. Contract fixtures are recorded for the app.
+**Exit:** p99 under 5 ms for a chapter, RSS under 200 MB, cold start under 1 s. Contract fixtures are recorded for the app (done: `app/src/test/resources/fixtures`, recorded from the dev corpus).
 
 ## Phase 3: App MVP reader (L)
 - [ ] Data layer: the Room schema (APP_SPEC §6.2), the API client with typed errors and the ETag cache, and the repositories.
@@ -60,7 +60,14 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 - [ ] HTML-subset parser off the main thread. Niqqud and cantillation toggles.
 - [ ] Reading position, history and bookmarks (Room). The Saved tab.
 - [ ] Settings (DataStore). Configurable server URL.
-- [ ] Kotlin ref parser that passes the shared vectors.
+- [x] Kotlin ref parser that passes the shared vectors.
+
+**Status (2026-10-11): built, not yet verified on a device.** Branch `p3-reader` in the app repo.
+- [x] Data layer: `Api` (typed `ApiResult`, ETag/304), Room (`cache` + user tables), cache-first repositories that revalidate lazily when the build changes and fall back to the cached copy offline.
+- [x] Library, Book TOC (chapter/daf grid, complex tree, Parashot tab, versions), Reader (bidirectional paging from the schema, open at any ref, highlight, four layouts, font size, niqqud/cantillation, themes, segment sheet with bookmark/copy/share/footnotes), Search (ref jump through `/v1/resolve`), Saved, Settings.
+- [x] Tests: 25 JVM unit tests (shared ref vectors on the Go fixture catalog, HTML parser, Hebrew, API with MockWebServer, cache logic, and contract tests on JSON recorded from the server, including prev/next computed in Kotlin vs the server's).
+- Release APK: 8.4 MB universal (about 4.3 MB per ABI).
+- Not done: running on a device or emulator (none installed), Macrobenchmark, pinch-to-zoom, bundled Hebrew font, deep links.
 
 **Exit:** you can browse to any book, open any section, and scroll up and down across the whole of Genesis and Berakhot without jank. Previously read sections open in airplane mode. Macrobenchmark meets the scroll target.
 

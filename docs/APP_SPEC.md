@@ -189,6 +189,15 @@ Everything is local (Room). There's no analytics in v1, or at most opt-in crash 
 8. Use type-safe routes everywhere, replace the Account tab with Today, and give Saved a bookmark icon.
 9. Remove the global RTL override.
 
+## 10a. KISS deviations in v1 (Phase 3)
+Choices that are simpler than the spec above; revisit only if a measurement asks for it.
+- **One `cache` table** (key, json, etag, fetched_at, last_access) holds toc, book and section responses verbatim, keyed by request (`text:Genesis.1|he=d,en=d`), instead of separate `toc`/`book`/`version`/`section` tables. Offline packs (Phase 5) use their own schema anyway (SERVER_SPEC §7).
+- **The reader keeps its own section window** in the view model instead of Paging 3. prev/next are computed from the book schema (`core/ref/Navigation.kt`), which matches the server (contract-tested), so paging works offline. `LazyColumn` keys keep the scroll position when sections are prepended.
+- **Repositories return suspend results** (`Load`) for remote data; only user data (bookmarks, history, positions) are Room flows.
+- **The cache is trimmed at app start** (LRU by bytes, 200 MB) instead of a WorkManager job.
+- **Search v1 is ref jump only** (`/v1/resolve`); the Today tab waits for `/v1/calendar` (Phase 7).
+- **Text is always fetched in both languages**, so switching layout needs no request.
+
 ## 11. Testing
 - **Unit:** the ref parser against the **shared server test vectors**, the HTML parser, gematria, niqqud stripping, and repositories (fake API + in-memory Room).
 - **Integration:** MockWebServer contract tests that use JSON fixtures recorded from the real server (golden refs).
