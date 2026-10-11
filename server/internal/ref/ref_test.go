@@ -57,6 +57,11 @@ func fixtureCatalog() *catalog.Catalog {
 				{Key: "default", Default: true, AddressTypes: []string{"Integer", "Integer", "Integer"},
 					Shape: &catalog.Shape{Sub: []*catalog.Shape{sections(3, 4), sections(2)}}},
 			}}},
+		// paragraphs numbered continuously across chapters (index_offsets_by_depth)
+		{Title: "Zohar", He: "זהר", Root: &catalog.Node{Key: "Zohar", En: "Zohar", Children: []*catalog.Node{
+			{Key: "Introduction", En: "Introduction", He: "הקדמה", AddressTypes: []string{"Integer", "Integer"},
+				Shape: sections(3, 3, 4), Offsets: &catalog.Offsets{Sub: []int{0, 3, 6}}},
+		}}},
 	}
 	for _, b := range books {
 		b.Slots = b.Root.Layout(0)
@@ -124,7 +129,8 @@ func TestErrors(t *testing.T) {
 		{"Genesis x", ErrBadSection, nil},
 		{"Genesis 4:1", nil, catalog.ErrOutOfRange},
 		{"Genesis 1:40", nil, catalog.ErrOutOfRange},
-		{"Berakhot 1a", nil, catalog.ErrOutOfRange}, // empty daf
+		{"Berakhot 1a", nil, catalog.ErrOutOfRange},             // empty daf
+		{"Zohar, Introduction 2:1", nil, catalog.ErrOutOfRange}, // chapter 2 starts at paragraph 4
 	}
 	for _, tc := range cases {
 		r, err := Parse(c, tc.in)
@@ -156,6 +162,7 @@ func TestAtAndSection(t *testing.T) {
 		{"Berakhot", 10, "Berakhot.2b.1", "Berakhot.2b"},
 		{"Pesach Haggadah", 4, "Pesach_Haggadah,_Magid,_Ha_Lachma_Anya.2", "Pesach_Haggadah,_Magid,_Ha_Lachma_Anya"},
 		{"Ohr LaYesharim on Jerusalem Talmud Yoma", 10, "Ohr_LaYesharim_on_Jerusalem_Talmud_Yoma.1.2.3", "Ohr_LaYesharim_on_Jerusalem_Talmud_Yoma.1.2"},
+		{"Zohar", 4, "Zohar,_Introduction.2.5", "Zohar,_Introduction.2"},
 	} {
 		r := At(c.BookByTitle(tc.book), tc.slot)
 		if r.URL() != tc.seg || r.Section().URL() != tc.section {
@@ -183,5 +190,25 @@ func TestFixtureJSON(t *testing.T) {
 	want, err := os.ReadFile(path)
 	if err != nil || !bytes.Equal(got, want) {
 		t.Errorf("%s is stale; run go test ./internal/ref -run TestFixtureJSON -update", path)
+	}
+}
+
+func TestFromSlots(t *testing.T) {
+	c := fixtureCatalog()
+	for _, tc := range []struct {
+		book       string
+		start, end int
+		want       string
+	}{
+		{"Genesis", 0, 1, "Genesis.1.1"},
+		{"Genesis", 0, 5, "Genesis.1.1-5"},
+		{"Genesis", 31, 56, "Genesis.2"},        // exactly a section
+		{"Genesis", 29, 34, "Genesis.1.30-2.3"}, // across sections
+		{"Pesach Haggadah", 0, 3, "Pesach_Haggadah,_Kadesh"},
+		{"Pesach Haggadah", 2, 5, "Pesach_Haggadah,_Kadesh.3"}, // crosses nodes: cut at the node end
+	} {
+		if got := FromSlots(c.BookByTitle(tc.book), tc.start, tc.end).URL(); got != tc.want {
+			t.Errorf("FromSlots(%s, %d, %d) = %s, want %s", tc.book, tc.start, tc.end, got, tc.want)
+		}
 	}
 }

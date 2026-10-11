@@ -11,11 +11,13 @@ import (
 	"syscall"
 
 	"sefaria/internal/catalog"
+	"sefaria/internal/links"
 )
 
 type Corpus struct {
 	Dir     string
 	Catalog *catalog.Catalog
+	Links   links.Table // nil for builds without links.bin
 	text    []byte
 	offsets []byte
 }
@@ -40,6 +42,11 @@ func Open(dir string) (*Corpus, error) {
 	}
 	if c.offsets, err = mmap(filepath.Join(dir, "offsets.bin")); err != nil {
 		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(dir, "links.bin")); err == nil {
+		if c.Links, err = mmap(filepath.Join(dir, "links.bin")); err != nil {
+			return nil, err
+		}
 	}
 	return c, nil
 }

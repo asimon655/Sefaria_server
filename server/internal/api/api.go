@@ -28,6 +28,7 @@ type Server struct {
 	etag     string
 	toc      []byte
 	manifest []byte
+	li       *linkIndex
 }
 
 func New(c *corpus.Corpus) (http.Handler, error) {
@@ -39,6 +40,9 @@ func New(c *corpus.Corpus) (http.Handler, error) {
 	if s.manifest, err = os.ReadFile(filepath.Join(c.Dir, "manifest.json")); err != nil {
 		return nil, err
 	}
+	if s.li, err = newLinkIndex(c.Catalog, s.toc); err != nil {
+		return nil, err
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /v1/manifest", s.raw(func() []byte { return s.manifest }))
@@ -46,6 +50,8 @@ func New(c *corpus.Corpus) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/books/{title}", s.book)
 	mux.HandleFunc("GET /v1/text/{ref}", s.text)
 	mux.HandleFunc("GET /v1/resolve", s.resolve)
+	mux.HandleFunc("GET /v1/links/{ref}", s.links)
+	mux.HandleFunc("GET /v1/linkcounts/{ref}", s.linkcounts)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such endpoint")
 	})
@@ -95,6 +101,7 @@ type textSection struct {
 	First int      `json:"first"` // number of the first segment in this section
 	He    []string `json:"he,omitempty"`
 	En    []string `json:"en,omitempty"`
+	Links []int    `json:"link_counts,omitempty"` // links touching each segment
 }
 
 func (s *Server) text(w http.ResponseWriter, r *http.Request) {
@@ -134,13 +141,16 @@ func (s *Server) text(w http.ResponseWriter, r *http.Request) {
 		chunkEnd := min(secEnd, end)
 		ts := textSection{Ref: sec.URL(), HeRef: sec.Hebrew(), First: 1}
 		if len(seg.Sections) > 0 {
-			ts.First = seg.Sections[len(seg.Sections)-1] + 1
+			ts.First = seg.Number()
 		}
 		if v := versions["he"]; v != nil {
 			ts.He = s.c.Segments(v, slot, chunkEnd)
 		}
 		if v := versions["en"]; v != nil {
 			ts.En = s.c.Segments(v, slot, chunkEnd)
+		}
+		if s.c.Links != nil {
+			ts.Links = s.counts(b, slot, chunkEnd)
 		}
 		sections = append(sections, ts)
 		slot = chunkEnd

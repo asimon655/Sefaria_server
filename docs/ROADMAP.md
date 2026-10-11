@@ -73,9 +73,18 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 **Exit:** you can browse to any book, open any section, and scroll up and down across the whole of Genesis and Berakhot without jank. Previously read sections open in airplane mode. Macrobenchmark meets the scroll target.
 
 ## Phase 4: Connections (M)
-- [ ] Builder: links from `links.bson` → slot intervals (both directions) plus per-slot counts. The report shows the fraction of resolved refs (target: at least 98%).
-- [ ] Server: `/links/{ref}` (grouped, `with_text`) and `/linkcounts/{section}`.
-- [ ] App: link-count dots, the Connections bottom sheet or side pane, inline commentary text, and opening a linked ref in the Reader.
+- [x] Builder: links from `links.bson` → slot intervals (both directions) plus per-slot counts. The report shows the fraction of resolved refs (target: at least 98%).
+- [x] Server: `/links/{ref}` (grouped, `with_text`) and `/linkcounts/{section}`.
+- [x] App: link-count dots, the Connections bottom sheet or side pane, inline commentary text, and opening a linked ref in the Reader.
+
+**Status (2026-10-11): done; the sefaria.org comparison is partial (see below).**
+- Build: 3.78 M links, 6.63 M records in `links.bin` (156 MB), +45 s of build time. **99.1% resolved** among links whose books are in the build; 544 k refs point at books left out on purpose (German-only text, dictionaries) and are counted as `links_outside_build`. The rest: 27.8 k out-of-range refs (bad data in the dump, e.g. `Genesis 48:26`), 406 malformed, 13 unknown titles.
+- Ref model: numbering offsets (`index_offsets_by_depth`) for Zohar, Sulam on Zohar and Talmud Eser HaSefirot, in Go and Kotlin, with shared vectors. This fixed 58 k Zohar links and the Zohar's paragraph numbers in the reader.
+- Links anchored to a whole section (e.g. `Berakhot 2a`) show on the section, not on each segment, and aren't counted per segment, as on sefaria.org.
+- Server: `/v1/links/{ref}?with_text=1&book=` grouped as Commentary, Targum, top categories in TOC order, Quoting Commentary; each `/v1/text` section carries `link_counts`; `/v1/linkcounts/{ref}`. Genesis 1:1 (the most linked verse, 1,376 links) takes 6 ms.
+- App: counts under each segment number; tapping a segment opens a sheet with bookmark/copy/share, footnotes and connections; a book expands to its texts (fetched per book); tapping a text opens it in the reader. Connections are cached like texts, so they work offline once seen.
+- **Comparison with sefaria.org** on 20 refs (Tanakh, Talmud, Mishnah, halakhah, a commentary): Genesis 1:1 shows Rashi 3, Onkelos 1, Ramban 6, as on the site. Over the 20 refs, 69% of books appear on both sides and 81% of those have the same count. The rest is mostly newer data on the live site (books like Mechokekei Yehudah have no links in our 2025-09-21 dump) and dictionary links we don't build; only 91 links appear on our side alone.
+- Not done: book order inside a group follows our heuristic TOC order, so Rashi isn't first among the commentaries; the tablet side pane (Phase 7).
 
 **Exit:** tapping Genesis 1:1 shows Rashi, Ramban, Onkelos and others with correct counts, and the results match sefaria.org for 20 sampled refs.
 

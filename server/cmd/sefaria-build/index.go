@@ -18,16 +18,17 @@ type rawTitle struct {
 }
 
 type rawNode struct {
-	NodeType     string     `bson:"nodeType"`
-	Key          string     `bson:"key"`
-	Default      bool       `bson:"default"`
-	Titles       []rawTitle `bson:"titles"`
-	SharedTitle  string     `bson:"sharedTitle"`
-	Nodes        []rawNode  `bson:"nodes"`
-	AddressTypes []string   `bson:"addressTypes"`
-	SectionNames []string   `bson:"sectionNames"`
-	WholeRef     string     `bson:"wholeRef"` // alt struct nodes
-	Refs         any        `bson:"refs"`     // alt struct nodes: a list of refs, sometimes a single string
+	NodeType     string         `bson:"nodeType"`
+	Key          string         `bson:"key"`
+	Default      bool           `bson:"default"`
+	Titles       []rawTitle     `bson:"titles"`
+	SharedTitle  string         `bson:"sharedTitle"`
+	Nodes        []rawNode      `bson:"nodes"`
+	AddressTypes []string       `bson:"addressTypes"`
+	SectionNames []string       `bson:"sectionNames"`
+	IndexOffsets map[string]any `bson:"index_offsets_by_depth"`
+	WholeRef     string         `bson:"wholeRef"` // alt struct nodes
+	Refs         any            `bson:"refs"`     // alt struct nodes: a list of refs, sometimes a single string
 }
 
 type rawIndex struct {
@@ -206,10 +207,41 @@ func convertNode(r rawNode, terms map[string]term) (*catalog.Node, error) {
 		}
 		n.AddressTypes = r.AddressTypes
 		n.SectionNames = r.SectionNames
+		n.Offsets = convertOffsets(r.IndexOffsets)
 	default:
 		return nil, fmt.Errorf("unsupported node type %q (key %q)", r.NodeType, r.Key)
 	}
 	return n, nil
+}
+
+// convertOffsets reads index_offsets_by_depth: {"1": n} offsets the top level,
+// {"2": [n0, n1, ...]} offsets the second level per top-level section. Deeper
+// levels do not occur in the library.
+func convertOffsets(m map[string]any) *catalog.Offsets {
+	if len(m) == 0 {
+		return nil
+	}
+	num := func(v any) int {
+		switch x := v.(type) {
+		case int32:
+			return int(x)
+		case int64:
+			return int(x)
+		case float64:
+			return int(x)
+		}
+		return 0
+	}
+	o := &catalog.Offsets{Top: num(m["1"])}
+	if a, ok := m["2"].(bson.A); ok {
+		for _, v := range a {
+			o.Sub = append(o.Sub, num(v))
+		}
+	}
+	if o.Top == 0 && o.Sub == nil {
+		return nil
+	}
+	return o
 }
 
 // toStrings converts a decoded BSON value that is a string or an array of strings.

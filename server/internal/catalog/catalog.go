@@ -13,8 +13,9 @@ import (
 )
 
 type Catalog struct {
-	BuildID string  `json:"build_id"`
-	Books   []*Book `json:"books"`
+	BuildID   string   `json:"build_id"`
+	Books     []*Book  `json:"books"`
+	LinkTypes []string `json:"link_types,omitempty"` // indexed by links.Rec.Type
 
 	byTitle map[string]*Book // normalized title (primary and alternate, en and he) -> book
 }
@@ -35,6 +36,11 @@ type Book struct {
 	AltStructs      map[string][]*AltNode `json:"alt_structs,omitempty"`
 	Slots           int                   `json:"slots"`
 	Versions        []*Version            `json:"versions"`
+
+	// This book's records in links.bin (see package links).
+	LinksOff  int `json:"links_off,omitempty"`
+	LinksN    int `json:"links_n,omitempty"`
+	LinksSpan int `json:"links_span,omitempty"`
 }
 
 type Text struct {
@@ -54,6 +60,7 @@ type Node struct {
 	AddressTypes []string `json:"address_types,omitempty"`
 	SectionNames []string `json:"section_names,omitempty"`
 	Shape        *Shape   `json:"shape,omitempty"`
+	Offsets      *Offsets `json:"offsets,omitempty"`
 	SlotStart    int      `json:"slot_start"`
 	SlotEnd      int      `json:"slot_end"`
 
@@ -63,6 +70,33 @@ type Node struct {
 }
 
 func (n *Node) IsJagged() bool { return n.Children == nil }
+
+// Offsets shift section numbering (Sefaria's index_offsets_by_depth), for books
+// such as the Zohar whose paragraphs are numbered continuously across chapters:
+// index i at level 0 is labeled i+1+Top, and index i at level 1 inside top-level
+// section t is labeled i+1+Sub[t].
+type Offsets struct {
+	Top int   `json:"top,omitempty"`
+	Sub []int `json:"sub,omitempty"`
+}
+
+// Offset is the numbering offset of level (0-based) given the indices of the
+// levels above it.
+func (n *Node) Offset(level int, above []int) int {
+	o := n.Offsets
+	if o == nil {
+		return 0
+	}
+	switch level {
+	case 0:
+		return o.Top
+	case 1:
+		if len(above) > 0 && above[0] >= 0 && above[0] < len(o.Sub) {
+			return o.Sub[above[0]]
+		}
+	}
+	return 0
+}
 
 // DefaultChild returns the unnamed child of a complex node, if any.
 func (n *Node) DefaultChild() *Node {

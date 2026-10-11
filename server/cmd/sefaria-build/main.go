@@ -156,6 +156,9 @@ func main() {
 	c.Link()
 	convertAltStructs(c, rawAlts, terms, rep)
 
+	check(buildLinks(*dump+"/links.bson", *dump+"/index.bson", dir, c, rep))
+	step(fmt.Sprintf("links: %v records, %v%% of links resolved", rep.Stats["link_records"], rep.Stats["links_resolved_pct"]))
+
 	check(catalog.Save(filepath.Join(dir, "catalog.json"), c))
 	check(writeJSON(filepath.Join(dir, "toc.json"), map[string]any{"build_id": buildID, "tree": toc}))
 	nVersions, slots := 0, 0

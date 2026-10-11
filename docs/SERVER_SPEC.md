@@ -64,6 +64,8 @@ Every component speaks refs, so this is the most important part of the spec.
 
 The builder **must fail** on any address type that isn't in this table. New types are added explicitly, together with tests.
 
+**Numbering offsets.** A few books (Zohar, Sulam on Zohar, Talmud Eser HaSefirot) number paragraphs continuously across chapters, recorded in the dump as `index_offsets_by_depth`. A jagged node can carry `offsets: {top, sub}`: index `i` at level 0 is labeled `i+1+top`, and index `i` at level 1 inside top-level section `t` is labeled `i+1+sub[t]` (so `Zohar, Introduction 2:4` is the first paragraph of chapter 2). Parsing subtracts the offset and formatting adds it; `first` in `/v1/text` is the displayed number. Deeper levels don't occur in the library.
+
 ### 3.3 Ref grammar
 
 **URL / canonical form.** Used in API paths, cache keys, deep links and storage.
@@ -228,6 +230,8 @@ The response is **always grouped by section**, so the client can derive every se
 Optional `with_text=1&lang=he` inlines the text of each linked ref (capped at 200 links). Groups and their order follow the TOC order of the target book's top category.
 
 **Query algorithm.** `links.bin` is sorted by `(book, slotStart)`. Each book stores `maxSpan`, so a lookup for `[a,b)` binary-searches to `a - maxSpan` and scans to `b`, keeping the intervals that intersect.
+
+**As built (Phase 4).** `links.bin` holds fixed 24-byte records (six LE uint32: `srcStart, srcEnd, dstBook, dstStart, dstEnd, type`), each link stored in both directions, deduplicated. A book's records are `[links_off, links_off+links_n)` in `catalog.json`, with `links_span` as `maxSpan`; `catalog.link_types` names the type ids. Groups: `Commentary` (commentaries whose `base_text_titles` include the queried book), `Targum`, then the target's top category in TOC order, then `Quoting Commentary` (commentaries on other books). `?book=<title>` limits the response to one book, which is how the app fetches texts one book at a time. Each `/v1/text` section also carries `link_counts` (links touching each segment), so the reader needs no extra request; `/v1/linkcounts/{ref}` serves the same counts alone. Links whose ref names a book that is in the index but not in the build (no he/en text, dictionaries) are reported as `links_outside_build` and excluded from the resolution target.
 
 ### 6.4 Performance budget
 | Metric | Target |

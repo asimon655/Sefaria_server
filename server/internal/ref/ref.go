@@ -132,6 +132,7 @@ func parseSections(r *Ref, s string) error {
 	if err != nil {
 		return err
 	}
+	unoffset(r.Node, start, 0)
 	if len(start) > depth {
 		return fmt.Errorf("%w: too many sections", ErrBadSection)
 	}
@@ -155,7 +156,26 @@ func parseSections(r *Ref, s string) error {
 		return err
 	}
 	r.To = append(append([]int{}, start[:k]...), end...)
+	unoffset(r.Node, r.To, k)
 	return nil
+}
+
+// unoffset turns section labels (already 1-based numbers minus one) at levels
+// from..len-1 into indices, undoing the node's numbering offsets.
+func unoffset(n *catalog.Node, idx []int, from int) {
+	for i := from; i < len(idx); i++ {
+		idx[i] -= n.Offset(i, idx[:i])
+	}
+}
+
+// Number is the displayed number of the ref's last section level (for a
+// segment ref, the segment number), including numbering offsets.
+func (r Ref) Number() int {
+	last := len(r.Sections) - 1
+	if last < 0 {
+		return 0
+	}
+	return r.Sections[last] + 1 + r.Node.Offset(last, r.Sections[:last])
 }
 
 func splitSections(s string) []string {
@@ -255,10 +275,11 @@ func (r Ref) format(he bool, first, sep string, label func(string, int) string) 
 		}
 	}
 	types := r.Node.AddressTypes
-	labels := func(idx []int, offset int) string {
-		parts := make([]string, len(idx))
-		for i, v := range idx {
-			parts[i] = label(types[offset+i], v)
+	// labels formats full[from:], applying numbering offsets
+	labels := func(full []int, from int) string {
+		parts := make([]string, len(full)-from)
+		for i := from; i < len(full); i++ {
+			parts[i-from] = label(types[i], full[i]+r.Node.Offset(i, full[:i]))
 		}
 		return strings.Join(parts, sep)
 	}
@@ -273,7 +294,7 @@ func (r Ref) format(he bool, first, sep string, label func(string, int) string) 
 		}
 		if !equal(r.Sections, r.To) {
 			b.WriteString("-")
-			b.WriteString(labels(r.To[k:], k))
+			b.WriteString(labels(r.To, k))
 		}
 	}
 	return b.String()
@@ -317,4 +338,25 @@ func (r Ref) Section() Ref {
 	}
 	r.To = nil
 	return r
+}
+
+// FromSlots returns a ref for slots [start, end) of a book: a segment, a
+// whole section when the interval is exactly one, or a segment range. An
+// interval that crosses schema nodes is cut at the end of the first node.
+func FromSlots(b *catalog.Book, start, end int) Ref {
+	s := At(b, start)
+	if end-start <= 1 {
+		return s
+	}
+	if sec := s.Section(); len(sec.Sections) > 0 || sec.Node.IsJagged() {
+		if a, e, err := sec.Slots(); err == nil && a == start && e == end {
+			return sec
+		}
+	}
+	e := At(b, end-1)
+	if e.Node != s.Node {
+		e = At(b, s.Node.SlotEnd-1)
+	}
+	s.To = e.Sections
+	return s
 }
