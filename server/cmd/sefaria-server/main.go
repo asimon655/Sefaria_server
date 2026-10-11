@@ -27,6 +27,6 @@ func main() {
 		log.Fatal(err)
 	}
 	slog.Info("ready", "build", c.Catalog.BuildID, "books", len(c.Catalog.Books), "addr", *addr, "startup", time.Since(start).Round(time.Millisecond).String())
-	srv := &http.Server{Addr: *addr, Handler: h, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
+	srv := &http.Server{Addr: *addr, Handler: api.Logged(h), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 2 * time.Minute}
 	log.Fatal(srv.ListenAndServe())
 }

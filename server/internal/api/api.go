@@ -31,6 +31,7 @@ type Server struct {
 	li       *linkIndex
 }
 
+// New returns the API handler; wrap it in Logged to log requests.
 func New(c *corpus.Corpus) (http.Handler, error) {
 	s := &Server{c: c, etag: `"` + c.Catalog.BuildID + `"`}
 	var err error
@@ -52,10 +53,12 @@ func New(c *corpus.Corpus) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/resolve", s.resolve)
 	mux.HandleFunc("GET /v1/links/{ref}", s.links)
 	mux.HandleFunc("GET /v1/linkcounts/{ref}", s.linkcounts)
+	mux.HandleFunc("GET /v1/packs", s.packs)
+	mux.HandleFunc("GET /v1/b/{build}/packs/{file}", s.packFile)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such endpoint")
 	})
-	return logRequests(mux), nil
+	return mux, nil
 }
 
 // ---- endpoints ----
@@ -192,6 +195,34 @@ func versionByID(b *catalog.Book, lang, id string) *catalog.Version {
 	return nil
 }
 
+// GET /v1/packs: packs/index.json as written by sefaria-pack ([] if the build has none).
+func (s *Server) packs(w http.ResponseWriter, r *http.Request) {
+	body, err := os.ReadFile(filepath.Join(s.c.Dir, "packs", "index.json"))
+	if err != nil {
+		body = []byte("[]\n")
+	}
+	s.send(w, r, http.StatusOK, body)
+}
+
+// GET /v1/b/{build}/packs/{file}: a pack download. Immutable per build; Range requests
+// (resumed downloads) are handled by http.ServeFile.
+func (s *Server) packFile(w http.ResponseWriter, r *http.Request) {
+	file := r.PathValue("file")
+	if r.PathValue("build") != s.c.Catalog.BuildID || file != filepath.Base(file) || !strings.HasSuffix(file, ".sqlite") {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such pack in build "+s.c.Catalog.BuildID)
+		return
+	}
+	path := filepath.Join(s.c.Dir, "packs", file)
+	if _, err := os.Stat(path); err != nil {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such pack")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Content-Type", "application/vnd.sqlite3")
+	w.Header().Set("X-Build-Id", s.c.Catalog.BuildID)
+	http.ServeFile(w, r, path)
+}
+
 func (s *Server) resolve(w http.ResponseWriter, r *http.Request) {
 	q := strings.TrimSpace(r.URL.Query().Get("q"))
 	if q == "" {
@@ -312,7 +343,8 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
-func logRequests(next http.Handler) http.Handler {
+// Logged logs every request.
+func Logged(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}

@@ -28,7 +28,7 @@ Choose the simplest design that meets the targets, and add complexity only when 
  Mongo dump (bson) ──► sefaria-build ──► corpus/<build_id>/ ──► sefaria-server ──► HTTP/2 JSON ──► App
    index, texts,        (offline,          (immutable,           (mmap, stateless)
    links, category,      ~minutes)          versioned)
-   term, calendars                          + packs/*.sqlite.zst ─────────────────► App (offline)
+   term, calendars                          + packs/*.sqlite ─────────────────────► App (offline)
 ```
 
 A single Go module `sefaria/server` with three commands and shared packages:
@@ -108,7 +108,9 @@ corpus/
     offsets.bin             little-endian uint32 per (version, slot) + 1: byte offset of each
                             line relative to the version's base in text.txt
     report.md / report.json validation report
-  (later phases add links.*, search.sqlite, packs/)
+    links.bin               link records, both directions (Phase 4)
+    packs/                  offline packs + index.json, written by sefaria-pack (Phase 5)
+  (Phase 6 adds search.sqlite)
 ```
 
 ### 4.1 Text encoding
@@ -169,8 +171,8 @@ Builder budget: under 30 minutes on a laptop, streaming with bounded memory (no 
 | `GET /v1/complete?q=&limit=10` | Title and ref autocomplete (en and he) |
 | `GET /v1/search?q=&book=&category=&lang=he&cursor=` | Full-text search (§6.6) |
 | `GET /v1/calendar?date=YYYY-MM-DD&diaspora=1` | `[{"id":"daf_yomi","en":"Daf Yomi","he":"דף יומי","ref":"Yoma.2a"}, ...]` |
-| `GET /v1/packs` | `[{"book","bytes","sha256","url","versions":[...]}]` |
-| `GET /v1/b/{build_id}/packs/{book}.sqlite.zst` | Offline pack download (supports `Range`, so it's resumable) |
+| `GET /v1/packs` | `[{"book","he","file","url","bytes","sha256","sections","segments"}]` (§7) |
+| `GET /v1/b/{build_id}/packs/{file}` | Offline pack download (supports `Range`, so it's resumable) |
 | `GET /healthz`, `GET /metrics` | Ops |
 
 ### 6.3 Payloads
@@ -256,15 +258,24 @@ KISS: there's no hot reload. Write the new build id to `corpus/CURRENT` and rest
   - Only default versions are indexed in v1.
 
 ## 7. Offline packs
-One SQLite file per book, using **the same schema the app uses for its cache** (APP_SPEC §6.2):
-`book(meta json)`, `version(...)`, `segment(version_id, slot, section_ref, num, text)`, `link(slot_a, slot_b, ref, type)` (outgoing links only), and `segment_fts` (normalised). The FTS module is FTS5 if the app's SQLite driver supports it, otherwise FTS4; this is decided by a spike in Phase 0 (APP_SPEC §6.2). Each pack is compressed with zstd and listed in `/v1/packs` with its size and sha256. The app downloads it, verifies it, decompresses it and **attaches it as-is**, with no import step.
+**As built (Phase 5):** one SQLite file per book, written by `sefaria-pack` after `sefaria-build` into `<build>/packs/<n>.sqlite` (`n` = the book's position in the catalog, so file names are safe on any file system), plus `packs/index.json`.
+
+```sql
+meta(key TEXT PRIMARY KEY, value TEXT)      -- format=1, build_id, book, he, built_at
+response(key TEXT PRIMARY KEY, z BLOB)      -- zlib-compressed API response
+```
+- **A pack holds the API's own responses**, produced by calling the handler in process, under the app's response-cache keys: `book:<Title>` (`/v1/books`), `text:<sectionRef>|he=d,en=d` (`/v1/text/<section>?lang=he,en`, one per section, default versions), and `links:<segmentRef>` (`/v1/links/<segment>`, one per segment, including empty ones, so a downloaded book never sends the app to the network for a missing key). Offline reading is therefore byte-identical to online, and response shaping stays in one place.
+- **Per-row zlib** instead of compressing the whole file: a pack takes about its download size on the phone and is opened as downloaded (no unpack step). Shulchan Arukh OC: 9.6 MB (whole-file gzip would be 4.0 MB to download but 52 MB unpacked). Links are most of the size.
+- Sections the API refuses (more than 2,000 segments without `full=1`) are skipped and counted; the app can't open them online either.
+- `GET /v1/packs` serves `index.json`: `[{"book","he","file","url","bytes","sha256","sections","segments"}]`. `GET /v1/b/{build}/packs/{file}` serves the file with `Cache-Control: immutable` and `Range` support (resumed downloads); other builds' URLs return 404.
+- Not yet: the FTS table for offline search (Phase 6, with the search normaliser), versions other than the defaults, and delta updates between builds.
 
 ## 8. Operations
 - **Deploy:** one VPS (2 vCPU / 4 GB / 40 GB SSD) running systemd + Caddy (TLS, HTTP/3). An optional Cloudflare layer in front can cache everything, because all endpoints are cacheable.
 - **Config** through flags and environment: `-data`, `-addr`, `-log-level`. There are no hardcoded paths.
 - **Observability:** structured access logs (slog), Prometheus `/metrics` (latency histograms per route, cache hits, build id), and `/healthz`.
 - **Abuse protection:** a per-IP token bucket on `/search` and `/links?with_text=1`.
-- **Data refresh:** download a new Sefaria dump, run `sefaria-build` and then `sefaria-check`, write the build id to `corpus/CURRENT`, and restart.
+- **Data refresh:** download a new Sefaria dump, run `sefaria-build`, `sefaria-pack` and then `sefaria-check`, write the build id to `corpus/CURRENT`, and restart.
 
 ## 9. Testing
 - `internal/ref`: test vectors (§3.3) with round-trips (canonical ↔ human ↔ Hebrew), plus fuzzing (`go test -fuzz`).

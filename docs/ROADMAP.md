@@ -89,9 +89,16 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 **Exit:** tapping Genesis 1:1 shows Rashi, Ramban, Onkelos and others with correct counts, and the results match sefaria.org for 20 sampled refs.
 
 ## Phase 5: Offline packs (M)
-- [ ] Builder: per-book `.sqlite.zst` packs in the app schema, with FTS tables, and a `/v1/packs` listing.
-- [ ] App: download, verify, attach, delete, and "update available" through WorkManager, with progress notifications. The Downloads tab with storage usage.
-- [ ] Repository read order: pack → cache → network.
+- [x] Builder: per-book SQLite packs and a `/v1/packs` listing. (Changed: packs hold the API's responses under the app's cache keys, zlib per row, no zstd; the FTS table moves to Phase 6.)
+- [x] App: download, verify, attach, delete, and "update available"; the Downloads tab with storage usage. (Changed: downloads run in the app scope with in-app progress, no WorkManager or notifications.)
+- [x] Repository read order: pack → cache → network.
+
+**Status (2026-10-11): done; exit check passed on the API 36 emulator.**
+- `sefaria-pack` (new command, run after `sefaria-build`) writes all 6,504 packs in 202 s (619 MB peak memory): 3.1 GB in total, median 0.15 MB, 90% under 1.1 MB, largest Kaf HaChayim on OC (37 MB). Shulchan Arukh OC is 9.6 MB. Three sections over the API's 2,000-segment limit are skipped (Likutei Halakhot, Sefer HaMiddot); they fail online too.
+- Server: `/v1/packs`, `/v1/b/{build}/packs/{file}` (immutable, `Range`). Go test checks every stored response is byte-identical to the handler's.
+- App: download button with size and progress on the book page (cancel, retry, update, remove); Saved → Downloads with storage used. Downloads resume with `Range` and are verified by size and sha256 (MockWebServer tests); the pack store is tested on the emulator with a real pack. 35 JVM tests + 3 instrumented tests pass.
+- **Exit check:** downloaded Shulchan Arukh OC, enabled airplane mode, cold-started the app: Saved → Downloads → OC opened at siman 1 and scrolled through siman 21 with no errors; link counts showed, a segment's connections listed (Commentary · 7), and expanding a book listed its refs with an "offline" note (their texts need the network unless cached).
+- Not done: Wi-Fi-only setting, "downloaded" badge in the library, a linked book's texts from its own pack when both are downloaded, delta updates.
 
 **Exit:** download Shulchan Arukh OC, enable airplane mode, and read, navigate and see its own outgoing links with no errors.
 

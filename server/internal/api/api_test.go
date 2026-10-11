@@ -21,6 +21,12 @@ import (
 // verse 1 has 2 comments, verse 2 has 1), with links between them.
 func fixture(t *testing.T) http.Handler {
 	t.Helper()
+	h, _ := fixtureCorpus(t)
+	return h
+}
+
+func fixtureCorpus(t *testing.T) (http.Handler, *corpus.Corpus) {
+	t.Helper()
 	dir := t.TempDir()
 	gen := &catalog.Book{Title: "Genesis", He: "בראשית", AltTitles: []string{"Gen"}, Categories: []string{"Tanakh", "Torah"},
 		Root: &catalog.Node{Key: "Genesis", En: "Genesis", AddressTypes: []string{"Perek", "Pasuk"},
@@ -77,7 +83,7 @@ func fixture(t *testing.T) http.Handler {
 	must(t, err)
 	h, err := New(c)
 	must(t, err)
-	return h
+	return h, c
 }
 
 func must(t *testing.T, err error) {
