@@ -27,6 +27,9 @@ func TestPacks(t *testing.T) {
 	if gen.URL != "/v1/b/test-build/packs/0.sqlite" || gen.Sections != 3 || gen.Segments != 7 || gen.Bytes == 0 || len(gen.SHA256) != 64 {
 		t.Fatalf("Genesis entry = %+v", gen)
 	}
+	if again, err := pack.Build(h, "test-build", c.Catalog.Books[0], true, t.TempDir(), "0.sqlite"); err != nil || again.SHA256 != gen.SHA256 {
+		t.Errorf("packing twice gives different bytes: %v", err)
+	}
 	if hag.Sections != 2 || hag.Segments != 3 {
 		t.Fatalf("Haggadah entry = %+v", hag)
 	}

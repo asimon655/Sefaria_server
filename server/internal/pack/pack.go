@@ -21,7 +21,6 @@ import (
 	"net/url"
 	"os"
 	"strconv"
-	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -95,11 +94,10 @@ func Build(h http.Handler, buildID string, b *catalog.Book, withLinks bool, dir,
 		return true, err
 	}
 
-	for k, v := range map[string]string{
-		"format": strconv.Itoa(Format), "build_id": buildID, "book": b.Title, "he": b.He,
-		"built_at": time.Now().UTC().Format(time.RFC3339),
-	} {
-		if _, err := tx.Exec("INSERT INTO meta(key, value) VALUES(?, ?)", k, v); err != nil {
+	// No timestamps and a fixed order: packing the same build twice gives the same
+	// bytes, so a published sha256 never goes stale.
+	for _, kv := range [][2]string{{"format", strconv.Itoa(Format)}, {"build_id", buildID}, {"book", b.Title}, {"he", b.He}} {
+		if _, err := tx.Exec("INSERT INTO meta(key, value) VALUES(?, ?)", kv[0], kv[1]); err != nil {
 			return e, err
 		}
 	}
