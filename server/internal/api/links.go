@@ -101,10 +101,11 @@ type linkOut struct {
 }
 
 type linkBook struct {
-	Title string     `json:"title"`
-	He    string     `json:"he"`
-	Count int        `json:"count"`
-	Links []*linkOut `json:"links"`
+	Title      string     `json:"title"`
+	He         string     `json:"he"`
+	Collective string     `json:"collective,omitempty"` // e.g. "Rashi" for every "Rashi on …" (the app pins by it)
+	Count      int        `json:"count"`
+	Links      []*linkOut `json:"links"`
 
 	order int
 }
@@ -177,7 +178,7 @@ func (s *Server) links(w http.ResponseWriter, r *http.Request) {
 		}
 		lb := books[dst]
 		if lb == nil {
-			lb = &linkBook{Title: dst.Title, He: dst.He, order: int(rec.DstBook)}
+			lb = &linkBook{Title: dst.Title, He: dst.He, Collective: dst.CollectiveTitle, order: int(rec.DstBook)}
 			books[dst] = lb
 			lg.Books = append(lg.Books, lb)
 		}

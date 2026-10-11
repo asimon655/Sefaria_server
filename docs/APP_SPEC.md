@@ -47,6 +47,12 @@ Navigation (decided 2026-10-11): three destinations, **Home · Library · Saved*
 
 Connections (decided 2026-10-11): tapping a segment opens its connections in a **split** below the text on phones (drag the handle to resize) or a **side pane** next to it on screens 600 dp and wider. While open, the panel follows the reading: when a scroll ends, the first segment at the top becomes the selected one. The panel holds the segment's actions (bookmark, copy, share), notes and connections; Back closes it. No bottom sheet for segments.
 
+Connections panel content (decided 2026-10-11): category chips with counts at the top (filter, kept from verse to verse); **pinned commentators** (star a book; pins are by collective title, so "Rashi" stays pinned from Genesis to Exodus) show their text directly for every verse; then every book with its count. Tapping a book opens it full-panel, where **swiping** moves to the next or previous book in the list's order (pinned first, within the chip filter), so you pick where to start instead of swiping through books to reach it.
+
+Themes (decided 2026-10-11): System, Light, Stone, Sepia, E-ink, Dark, Black; every theme sets all colour roles (no Material defaults). **Category colours**: one muted colour per top-level category, shown on library rows, connection chips and groups, and trail chips (black in E-ink).
+
+Reader extras (decided 2026-10-11): text flow per line or as a paragraph (single-language layouts; tap selects the verse under the finger), long-press to select a range then tap to extend (copy/share with one citation, e.g. בראשית א:י-יד), pinch to resize text, keep screen on (display sheet), and a first-run screen for interface language and text layout.
+
 Source trail: opening a connection adds the selected segment to the new reader's trail, shown as chips under the top bar; tapping a chip returns to that step (popping the back stack when the trail's readers are below, otherwise opening it anew). History rows keep the trail (`history.trail`, Room v2), so Home and History resume a path with its trail.
 
 ```

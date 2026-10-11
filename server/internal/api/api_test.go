@@ -37,7 +37,7 @@ func fixtureCorpus(t *testing.T) (http.Handler, *corpus.Corpus) {
 			{Key: "Urchatz", En: "Urchatz", He: "ורחץ", AddressTypes: []string{"Integer"}, Shape: &catalog.Shape{N: 1}},
 		}}}
 	rashi := &catalog.Book{Title: "Rashi on Genesis", He: "רש\"י על בראשית", Categories: []string{"Tanakh", "Rishonim on Tanakh"},
-		Dependence: "Commentary", BaseTextTitles: []string{"Genesis"},
+		Dependence: "Commentary", BaseTextTitles: []string{"Genesis"}, CollectiveTitle: "Rashi",
 		Root: &catalog.Node{Key: "Rashi on Genesis", En: "Rashi on Genesis", AddressTypes: []string{"Perek", "Pasuk", "Comment"},
 			Shape: &catalog.Shape{Sub: []*catalog.Shape{{Sub: []*catalog.Shape{{N: 2}, {N: 1}}}}}}}
 	w, err := corpus.NewWriter(dir)
@@ -204,9 +204,9 @@ func TestLinks(t *testing.T) {
 		He                []string
 	}
 	type book struct {
-		Title string
-		Count int
-		Links []link
+		Title, Collective string
+		Count             int
+		Links             []link
 	}
 	type group struct {
 		Category, He string
@@ -219,7 +219,7 @@ func TestLinks(t *testing.T) {
 		t.Fatalf("groups = %+v", resp.Groups)
 	}
 	b := resp.Groups[0].Books[0]
-	if b.Title != "Rashi on Genesis" || b.Count != 2 || b.Links[0].Ref != "Rashi_on_Genesis.1.1.1" ||
+	if b.Title != "Rashi on Genesis" || b.Collective != "Rashi" || b.Count != 2 || b.Links[0].Ref != "Rashi_on_Genesis.1.1.1" ||
 		b.Links[1].Ref != "Rashi_on_Genesis.1.1.2" || b.Links[0].Anchor != "Genesis.1.1" || b.Links[0].Type != "commentary" {
 		t.Errorf("book = %+v", b)
 	}
