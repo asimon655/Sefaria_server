@@ -25,11 +25,13 @@ type Book struct {
 	He              string                `json:"he"`
 	AltTitles       []string              `json:"alt_titles,omitempty"`
 	Categories      []string              `json:"categories"`
+	HeCategories    []string              `json:"he_categories,omitempty"` // same order; English where no Hebrew name exists
 	Order           []int                 `json:"order,omitempty"`
 	Dependence      string                `json:"dependence,omitempty"`
 	BaseTextTitles  []string              `json:"base_text_titles,omitempty"`
 	CollectiveTitle string                `json:"collective_title,omitempty"`
-	Authors         []string              `json:"authors,omitempty"`
+	Authors         []string              `json:"authors,omitempty"`      // topic slugs
+	AuthorNames     []Text                `json:"author_names,omitempty"` // same order
 	Desc            Text                  `json:"desc"`
 	ShortDesc       Text                  `json:"short_desc"`
 	Root            *Node                 `json:"schema"`

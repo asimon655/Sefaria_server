@@ -141,6 +141,16 @@ func main() {
 		}
 	}
 
+	slugs := map[string]bool{}
+	for _, b := range withText {
+		for _, a := range b.Authors {
+			slugs[a] = true
+		}
+	}
+	authors, err := loadAuthorNames(*dump+"/topics.bson", slugs)
+	check(err)
+	nameBooks(withText, cats, terms, authors)
+
 	toc, ordered := buildTOC(withText, cats, terms)
 	step(fmt.Sprintf("layout + toc: %d books with text", len(ordered)))
 

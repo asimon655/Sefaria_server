@@ -22,7 +22,7 @@ const (
 	groupTargum     = "Targum"
 )
 
-var groupHe = map[string]string{groupCommentary: "מפרשים", groupQuoting: "מפרשים מצטטים", groupTargum: "תרגומים"}
+var groupHe = map[string]string{groupCommentary: "מפרשים", groupQuoting: "מפרשים מצטטים", groupTargum: "תרגומים", "Other": "אחר"}
 
 // MaxTextLinks and MaxLinkSegments cap with_text responses.
 const (

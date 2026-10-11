@@ -1,8 +1,10 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
+	"strings"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
@@ -259,4 +261,46 @@ func toStrings(v any) []string {
 		return out
 	}
 	return nil
+}
+
+// loadAuthorNames reads the en/he names of the given author slugs from topics.bson.
+func loadAuthorNames(path string, slugs map[string]bool) (map[string]catalog.Text, error) {
+	names := map[string]catalog.Text{}
+	err := eachDoc(path, func(_ int64, doc bson.Raw) error {
+		slug, _ := doc.Lookup("slug").StringValueOK()
+		if !slugs[slug] {
+			return nil
+		}
+		var t struct {
+			Titles []rawTitle `bson:"titles"`
+		}
+		if err := bson.Unmarshal(doc, &t); err != nil {
+			return nil
+		}
+		names[slug] = catalog.Text{En: primary(t.Titles, "en"), He: primary(t.Titles, "he")}
+		return nil
+	})
+	return names, err
+}
+
+// nameBooks fills the Hebrew category names (as the TOC names them) and the author
+// names shown on book pages.
+func nameBooks(books []*catalog.Book, cats []rawCategory, terms map[string]term, authors map[string]catalog.Text) {
+	catHe := map[string]string{} // category path -> Hebrew name
+	for _, c := range cats {
+		if len(c.Path) > 0 {
+			catHe[strings.Join(c.Path, "/")] = cmp.Or(terms[c.SharedTitle].he, terms[c.Path[len(c.Path)-1]].he)
+		}
+	}
+	for _, b := range books {
+		b.HeCategories = make([]string, len(b.Categories))
+		for i, c := range b.Categories {
+			b.HeCategories[i] = cmp.Or(catHe[strings.Join(b.Categories[:i+1], "/")], terms[c].he, c)
+		}
+		b.AuthorNames = nil
+		for _, a := range b.Authors {
+			n := authors[a]
+			b.AuthorNames = append(b.AuthorNames, catalog.Text{En: cmp.Or(n.En, a), He: cmp.Or(n.He, n.En, a)})
+		}
+	}
 }
