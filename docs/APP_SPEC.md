@@ -51,7 +51,7 @@ Connections panel content (decided 2026-10-11): category chips with counts at th
 
 Themes (decided 2026-10-11): System, Light, Stone, Sepia, E-ink, Dark, Black; every theme sets all colour roles (no Material defaults). **Category colours**: one muted colour per top-level category, shown on library rows, connection chips and groups, and trail chips (black in E-ink).
 
-Reader extras (decided 2026-10-11): text flow per line or as a paragraph (single-language layouts; tap selects the verse under the finger), long-press to select a range then tap to extend (copy/share with one citation, e.g. בראשית א:י-יד), pinch to resize text, keep screen on (display sheet), and a first-run screen for interface language and text layout.
+Reader extras (decided 2026-10-11): text flow per line or as a paragraph (single-language layouts; tap selects the verse under the finger), long-press to select a range then tap to extend (copy/share with one citation, e.g. בראשית א:י-יד), pinch to resize text, keep screen on (display sheet), snap to verse while connections are open (display sheet, on by default; verse per line only: a scroll settles with a verse at the top, a verse taller than the text area scrolls freely until the next verse passes the middle, `feature/reader/Snap.kt`), and a first-run screen for interface language and text layout.
 
 Source trail: opening a connection adds the selected segment to the new reader's trail, shown as chips under the top bar; tapping a chip returns to that step (popping the back stack when the trail's readers are below, otherwise opening it anew). History rows keep the trail (`history.trail`, Room v2), so Home and History resume a path with its trail.
 
