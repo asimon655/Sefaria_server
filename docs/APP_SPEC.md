@@ -43,15 +43,18 @@ org.asimon.sefaria
 
 ## 3. Information architecture
 
-Bottom navigation (four tabs): **Library · Search · Today · Saved**. Settings opens from the top-app-bar menu. The current "Account" tab is replaced, because there are no accounts in v1.
+Navigation (decided 2026-10-11): three destinations, **Home · Library · Saved**, as a bottom bar on screens narrower than 600 dp and a side rail on wider ones (tablets, phones in landscape), hidden in the reader. Home has the search field, "continue reading" and recently read books; it becomes the Today screen when `/v1/calendar` exists (Phase 7). The search field also heads the Library's top level, so there is no Search tab. Settings opens from Home's top bar.
+
+Connections (decided 2026-10-11): tapping a segment opens its connections in a **split** below the text on phones (drag the handle to resize) or a **side pane** next to it on screens 600 dp and wider. While open, the panel follows the reading: when a scroll ends, the first segment at the top becomes the selected one. The panel holds the segment's actions (bookmark, copy, share), notes and connections; Back closes it. No bottom sheet for segments.
+
+Source trail: opening a connection adds the selected segment to the new reader's trail, shown as chips under the top bar; tapping a chip returns to that step (popping the back stack when the trail's readers are below, otherwise opening it anew). History rows keep the trail (`history.trail`, Room v2), so Home and History resume a path with its trail.
 
 ```
-Library ─► Category ─► Book TOC ─► Reader ─┬─► Connections (sheet / side pane)
-                                          ├─► Version picker
-                                          └─► Display settings
-Search  ─► (ref jump) Reader | (full text) Results ─► Reader
-Today   ─► Reader                                   (calendar items)
-Saved   ─► Bookmarks | History | Notes | Downloads ─► Reader
+Home    ─► Search field ─► Reader | Book TOC;  Continue reading / Recent ─► Reader
+Library ─► (search field) Category ─► Book TOC ─► Reader ─┬─► Connections (split / side pane) ─► Reader (+ trail step)
+                                                         ├─► Version picker
+                                                         └─► Display settings
+Saved   ─► Bookmarks | History | Downloads ─► Reader
 Deep link  sefaria-app://ref/{ref}  and  https://<host>/r/{ref}  ─► Reader
 ```
 
