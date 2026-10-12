@@ -110,7 +110,8 @@ corpus/
     report.md / report.json validation report
     links.bin               link records, both directions (Phase 4)
     packs/                  offline packs + index.json, written by sefaria-pack (Phase 5)
-  (Phase 6 adds search.sqlite)
+    search.sqlite           full-text index, written by sefaria-index (Phase 6, §6.6)
+    calendar.json           learning schedules, written by sefaria-calendar (Phase 7, §6.7)
 ```
 
 ### 4.1 Text encoding
@@ -137,7 +138,7 @@ Pipeline:
 4. **Text (pass 2).** Write normalised segments into `text.txt` (one per line) and `offsets.bin`.
 5. **TOC.** Build the ordered tree from `category.bson` and each index's `order` and categories, with en/he names and short descriptions. This replaces the app's bundled 7.4 MB `tableofcontent.json`.
 6. **Links.** Stream `links.bson` (`refs[2]`, `type`, `generated_by`, `auto`). Parse both refs with `internal/ref` into slot intervals, and store each link in both directions with a type byte. Unresolved refs go to the report, never silently into the data.
-7. **Calendars.** Normalise `dafyomi`, `parshiot`, `daily_mishnayot`, `daily_rambam`, `daily_rambam_three`, `halakhah_yomit`, `tanakh_yomi`, `yerushalmi_yomi`, `tanya_yomi` and `daily_tikkunei_zohar` into `calendar.bin` (date → ref).
+7. **Calendars.** A separate command, `sefaria-calendar` (§6.7), like `sefaria-index`: it needs only the dump and the build's catalog, and takes seconds.
 8. **Search index** (§6.6) and **packs** (§7).
 9. **Validation report** (`report.json` + `report.md`): counts per stage, unknown address types (fatal), unresolved link refs, titles with duplicates, empty books, HTML tag census, version-selection table, and the results of the golden refs (§9).
 
@@ -170,7 +171,7 @@ Builder budget: under 30 minutes on a laptop, streaming with bounded memory (no 
 | `GET /v1/resolve?q=` | Parses any human, Hebrew or URL ref or title: `{ref, he_ref, book, kind}`, or `bad_ref` with suggestions |
 | `GET /v1/complete?q=&limit=10` | Title and ref autocomplete (en and he) |
 | `GET /v1/search?q=&book=&category=&lang=he&cursor=` | Full-text search (§6.6) |
-| `GET /v1/calendar?date=YYYY-MM-DD&diaspora=1` | `[{"id":"daf_yomi","en":"Daf Yomi","he":"דף יומי","ref":"Yoma.2a"}, ...]` |
+| `GET /v1/calendar?date=YYYY-MM-DD&diaspora=1&custom=ashkenazi` | The day's learning, one item per schedule (§6.7) |
 | `GET /v1/packs` | `[{"book","he","file","url","bytes","sha256","sections","segments"}]` (§7) |
 | `GET /v1/b/{build_id}/packs/{file}` | Offline pack download (supports `Range`, so it's resumable) |
 | `GET /healthz`, `GET /metrics` | Ops |
@@ -250,12 +251,21 @@ Benchmarks live in `internal/api/bench_test.go`, and load tests use `oha`/`wrk` 
 KISS: there's no hot reload. Write the new build id to `corpus/CURRENT` and restart the process. Startup is under 1 s and the server is stateless. The ETag changes with the build.
 
 ### 6.6 Search
-- **Ref jump:** `/v1/resolve` and `/v1/complete`, served from the in-memory title map plus the ref parser.
-- **Full text:** SQLite FTS5 in `search.sqlite` (read-only, pure-Go driver `modernc.org/sqlite`, so no cgo).
-  - Indexed text is normalised at build time: strip HTML, strip niqqud and cantillation (U+0591–U+05C7), turn maqaf (U+05BE) into a space, unify final letters for matching, and lowercase Latin.
-  - Queries are normalised the same way. v1 supports exact words, phrases and prefix matches (`word*`). Hebrew prefix-letter expansion (ו/ה/ב/ל/מ/ש/כ) comes in v2.
-  - Results are ranked by bm25 boosted by the TOC order of the book. Snippets come from the original text with `<b>` highlights.
+- **Ref jump:** `/v1/resolve` and `/v1/complete`, served from the in-memory title map plus the ref parser. `/v1/complete?q=` returns `{"items":[{kind,ref,title,he,book}]}`: the query as a ref first when it parses as one below the book level, then books whose title (en, he or alternate) starts with the query, then books with a title word starting with it ("Orach" → Shulchan Arukh, Orach Chayim); primary titles rank above alternate ones, then TOC order.
+- **Full text:** SQLite FTS5 in `search.sqlite` (read-only, pure-Go driver `modernc.org/sqlite`, so no cgo), written by `sefaria-index` (run after `sefaria-build`).
+  - One contentless FTS5 table per language (`he`, `en`; `content=''`, `columnsize=0`, `tokenize='unicode61 remove_diacritics 2'`). The text stays in `text.txt`; the index keeps only tokens.
+  - **rowid = book position in search order << 24 | slot.** The search order is texts first, then commentaries and targumim (books with a `dependence`, or in a category whose name has "Commentary", "Targum" or " on ", since many modern commentaries have no `dependence`), each in TOC order; the index stores it in a `books(pos, title)` table, and the server refuses an index whose titles aren't in its catalog. FTS5 returns rows in rowid order, so results come in that order with no ranking pass: `תפילין` lists Mishnah, Talmud and halakhah before the Tanakh commentaries. A book is one rowid range, a category is a few (texts, then commentaries), searched in turn; the page cursor is the last rowid (base 36). (Changed from bm25 + TOC boost: ranking every match of a common word can't meet the p95, and a predictable library order suits a reader.)
+  - Indexed text is normalised in Go (`search.Normalize`, vectors in `internal/search/testdata/normalize.tsv`, shared with the app): strip tags (inline ones such as `<big>` don't split words) and entities, strip niqqud and cantillation, drop quote marks inside words (רש"י → רשי), turn every other non-letter (maqaf included) into a space, unify final letters, and lowercase Latin.
+  - Queries are normalised the same way. v1 supports words (all must match), `"phrases"` and `word*` prefixes (at least 2 letters); a `"` inside a word is gershayim, not a quote. Hebrew prefix-letter expansion (ו/ה/ב/ל/מ/ש/כ) comes in v2.
+  - `/v1/search?q=&lang=&book=&category=Tanakh/Torah&cursor=&limit=20` (max 50) returns `{"lang","hits":[{ref,human,he_ref,book,snippet}],"next"}`. `lang` defaults to `he` when the query has Hebrew letters. Snippets are the original text without tags, with matching words in `<b>`, cut to 40 words around the first match.
   - Only default versions are indexed in v1.
+
+### 6.7 Calendar
+- `sefaria-calendar` reads the dump's schedule collections and resolves every ref against the build's catalog into `calendar.json`: per schedule `{id, title{en,he}, kind, entries:[{date, diaspora?, display{en,he}, refs, aliyot?, haftarot?, note?}]}`, each ref as `{ref, human, he_ref, book}` like the rest of the API. The server refuses a `calendar.json` from another build and keeps entries as raw JSON until a day asks for them (about 60,000 entries, 18 MB, 20 MB of heap).
+- Schedules, in response order: `parashat_hashavua` (`parshiot`; one entry per Shabbat or holiday reading for Israel and one for the diaspora), `daf_yomi`, `mishnah_yomit`, `rambam_1`, `rambam_3`, `halakhah_yomit`, `arukh_hashulchan`, `tanakh_yomi`, `yerushalmi_yomi`, `tanya_yomi`, `tikkunei_zohar` and `daf_a_week`. Coverage ends where Sefaria's data does (Daf Yomi in June 2027, Tikkunei Zohar in 2024); a schedule with no entry for the day is left out.
+- Kinds: `daily` (the entry dated that day), `week_ahead` (the parasha: the first reading on or after the day, within 6 days, matching `diaspora`) and `week_behind` (Daf a Week: the week that began on the last Sunday).
+- Ref fixes, since the schedules were written against other editions: a Daf Yomi entry ("Berakhot 2") is the whole daf, `2a-2b`, or only the amud that exists on a tractate's first or last daf (Tamid 25b, Berakhot 64a); Shekalim maps through the Jerusalem Talmud's "Daf Yomi" alt structure; a range that runs past the text is cut back to the sections that exist. Placeholders in the dump (`Numbers 29:x`) are dropped. Display names: the dump's `displayValue` where it has one, the parasha's term in Hebrew (joined parshiot half by half), the daf as "Bekhorot 24" / "בכורות כד" in the library's spelling, else the human ref.
+- `GET /v1/calendar?date=YYYY-MM-DD&diaspora=1&custom=ashkenazi` returns `{date, diaspora, custom, items:[{id, title, display, date?, note?, ref, human, he_ref, book, refs?, aliyot?}]}`. The date is required, because "today" depends on the reader's time zone and the response must stay a function of the URL. `diaspora=0` is Israel. `custom` (`ashkenazi` or `sephardi`) picks the haftarah, which comes as its own item (`haftarah`) after the parasha. `date` on an item is the entry's own date when it isn't the day asked (the coming Shabbat); `ref` is the first of `refs`. Errors: 400 `bad_param`, 503 `calendar_unavailable`.
 
 ## 7. Offline packs
 **As built (Phase 5):** one SQLite file per book, written by `sefaria-pack` after `sefaria-build` into `<build>/packs/<n>.sqlite` (`n` = the book's position in the catalog, so file names are safe on any file system), plus `packs/index.json`.
@@ -268,14 +278,15 @@ response(key TEXT PRIMARY KEY, z BLOB)      -- zlib-compressed API response
 - **Per-row zlib** instead of compressing the whole file: a pack takes about its download size on the phone and is opened as downloaded (no unpack step). Shulchan Arukh OC: 9.6 MB (whole-file gzip would be 4.0 MB to download but 52 MB unpacked). Links are most of the size.
 - Sections the API refuses (more than 2,000 segments without `full=1`) are skipped and counted; the app can't open them online either.
 - `GET /v1/packs` serves `index.json`: `[{"book","he","file","url","bytes","sha256","sections","segments"}]`. `GET /v1/b/{build}/packs/{file}` serves the file with `Cache-Control: immutable` and `Range` support (resumed downloads); other builds' URLs return 404.
-- Not yet: the FTS table for offline search (Phase 6, with the search normaliser), versions other than the defaults, and delta updates between builds.
+- **Offline search** (Phase 6): a pack also holds the book's slice of the search index: FTS5 tables `he` and `en` exactly as in `search.sqlite` but with rowid = slot, and `seg(slot, ref, human, he_ref, section, i)`, which gives each indexed slot its display refs and its place in the stored section response, so the app builds snippets from text the pack already holds. Same pack format (1): older packs just have no search tables.
+- Not yet: versions other than the defaults, and delta updates between builds.
 
 ## 8. Operations
 - **Deploy:** one VPS (2 vCPU / 4 GB / 40 GB SSD) running systemd + Caddy (TLS, HTTP/3). An optional Cloudflare layer in front can cache everything, because all endpoints are cacheable.
 - **Config** through flags and environment: `-data`, `-addr`, `-log-level`. There are no hardcoded paths.
 - **Observability:** structured access logs (slog), Prometheus `/metrics` (latency histograms per route, cache hits, build id), and `/healthz`.
-- **Abuse protection:** a per-IP token bucket on `/search` and `/links?with_text=1`.
-- **Data refresh:** download a new Sefaria dump, run `sefaria-build`, `sefaria-pack` and then `sefaria-check`, write the build id to `corpus/CURRENT`, and restart.
+- **Abuse protection:** a per-IP token bucket (5 requests/s, burst 30) on `/search` and `/links?with_text=1`; behind a loopback proxy the client is the last `X-Forwarded-For` address. Over the limit: 429 `rate_limited` with `Retry-After`.
+- **Data refresh:** download a new Sefaria dump, run `sefaria-build`, `sefaria-index`, `sefaria-calendar`, `sefaria-pack` and then `sefaria-check`, write the build id to `corpus/CURRENT`, and restart.
 
 ## 9. Testing
 - `internal/ref`: test vectors (§3.3) with round-trips (canonical ↔ human ↔ Hebrew), plus fuzzing (`go test -fuzz`).

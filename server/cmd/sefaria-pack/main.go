@@ -72,7 +72,7 @@ func main() {
 			defer wg.Done()
 			for i := range jobs {
 				b := c.Catalog.Books[i]
-				e, err := pack.Build(h, c.Catalog.BuildID, b, c.Links != nil, dir, strconv.Itoa(i)+".sqlite")
+				e, err := pack.Build(h, c.Segments, c.Catalog.BuildID, b, c.Links != nil, dir, strconv.Itoa(i)+".sqlite")
 				if err != nil {
 					log.Fatalf("%s: %v", b.Title, err)
 				}

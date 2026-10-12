@@ -14,6 +14,7 @@ import (
 	"sefaria/internal/catalog"
 	"sefaria/internal/corpus"
 	"sefaria/internal/links"
+	"sefaria/internal/search"
 )
 
 // fixture builds a corpus with Genesis (3 chapters of 3, 2, 2 verses; he + en),
@@ -80,6 +81,8 @@ func fixtureCorpus(t *testing.T) (http.Handler, *corpus.Corpus) {
 	must(t, os.WriteFile(filepath.Join(dir, "toc.json"), []byte(`{"build_id":"test-build","tree":[]}`), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"build_id":"test-build"}`), 0o644))
 	c, err := corpus.Open(dir)
+	must(t, err)
+	_, err = search.Write(c, filepath.Join(dir, "search.sqlite"), nil, nil)
 	must(t, err)
 	h, err := New(c)
 	must(t, err)

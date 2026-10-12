@@ -15,6 +15,7 @@ import (
 func main() {
 	root := flag.String("corpus", "/Volumes/KINGSTON/sefaria_dev/corpus", "corpus root (serves the build named in CURRENT)")
 	addr := flag.String("addr", ":8080", "listen address")
+	rate := flag.Float64("rate-limit", api.LimitRate, "requests a second per client to /v1/search and /v1/links?with_text=1 (0: no limit)")
 	flag.Parse()
 
 	start := time.Now()
@@ -22,7 +23,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	h, err := api.New(c)
+	h, err := api.New(c, api.WithRateLimit(*rate, api.LimitBurst))
 	if err != nil {
 		log.Fatal(err)
 	}

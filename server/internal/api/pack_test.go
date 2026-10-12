@@ -20,14 +20,14 @@ func TestPacks(t *testing.T) {
 	h, c := fixtureCorpus(t)
 	dir := filepath.Join(c.Dir, "packs")
 	must(t, os.MkdirAll(dir, 0o755))
-	gen, err := pack.Build(h, "test-build", c.Catalog.Books[0], true, dir, "0.sqlite")
+	gen, err := pack.Build(h, c.Segments, "test-build", c.Catalog.Books[0], true, dir, "0.sqlite")
 	must(t, err)
-	hag, err := pack.Build(h, "test-build", c.Catalog.Books[1], true, dir, "1.sqlite")
+	hag, err := pack.Build(h, c.Segments, "test-build", c.Catalog.Books[1], true, dir, "1.sqlite")
 	must(t, err)
 	if gen.URL != "/v1/b/test-build/packs/0.sqlite" || gen.Sections != 3 || gen.Segments != 7 || gen.Bytes == 0 || len(gen.SHA256) != 64 {
 		t.Fatalf("Genesis entry = %+v", gen)
 	}
-	if again, err := pack.Build(h, "test-build", c.Catalog.Books[0], true, t.TempDir(), "0.sqlite"); err != nil || again.SHA256 != gen.SHA256 {
+	if again, err := pack.Build(h, c.Segments, "test-build", c.Catalog.Books[0], true, t.TempDir(), "0.sqlite"); err != nil || again.SHA256 != gen.SHA256 {
 		t.Errorf("packing twice gives different bytes: %v", err)
 	}
 	if hag.Sections != 2 || hag.Segments != 3 {
@@ -59,6 +59,24 @@ func TestPacks(t *testing.T) {
 		if want := get(t, h, path, nil).Body.Bytes(); !bytes.Equal(got, want) {
 			t.Errorf("%s = %q, want %q", key, got, want)
 		}
+	}
+	// The search slice: tokens by slot, and each slot's ref and place in its section.
+	var slots []int
+	rows, err := db.Query(`SELECT rowid FROM en WHERE en MATCH '"x"' ORDER BY rowid`)
+	must(t, err)
+	for rows.Next() {
+		var s int
+		must(t, rows.Scan(&s))
+		slots = append(slots, s)
+	}
+	if len(slots) != 7 {
+		t.Errorf("en slots = %v", slots)
+	}
+	var segRef, human, heRef, section string
+	var i int
+	must(t, db.QueryRow(`SELECT s.ref, s.human, s.he_ref, s.section, s.i FROM he JOIN seg s ON s.slot = he.rowid WHERE he MATCH '"he4"'`).Scan(&segRef, &human, &heRef, &section, &i))
+	if segRef != "Genesis.2.2" || human != "Genesis 2:2" || heRef != "בראשית ב:ב" || section != "Genesis.2" || i != 1 {
+		t.Errorf("seg = %s %s %s %s %d", segRef, human, heRef, section, i)
 	}
 	db2, err := sql.Open("sqlite", filepath.Join(dir, "1.sqlite"))
 	must(t, err)

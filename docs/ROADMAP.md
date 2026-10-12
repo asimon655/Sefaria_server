@@ -103,16 +103,25 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 **Exit:** download Shulchan Arukh OC, enable airplane mode, and read, navigate and see its own outgoing links with no errors.
 
 ## Phase 6: Search (M)
-- [ ] Builder: normalised FTS index (strip niqqud and cantillation, maqaf → space).
-- [ ] Server: `/complete` and `/search` (filters, snippets, cursor paging), with rate limits.
-- [ ] App: a unified search field (ref jump first, then titles, then full text), filters, and offline search across downloaded packs.
+- [x] Builder: normalised FTS index (strip niqqud and cantillation, maqaf → space). (A separate command, `sefaria-index`, like `sefaria-pack`.)
+- [x] Server: `/complete` and `/search` (filters, snippets, cursor paging), with rate limits.
+- [x] App: a unified search field (ref jump first, then titles, then full text), filters, and offline search across downloaded packs.
 - [ ] v2 (optional): Hebrew prefix-letter expansion and ranking tuning.
+
+**Status (2026-10-12): built; server exit check passed.**
+- `sefaria-index` writes `search.sqlite` (contentless FTS5, one table per language, default versions): 3.22 M Hebrew + 0.67 M English rows, 1.0 GB, 7.7 min on the internal SSD (12.5 min writing straight to the USB drive), 1.5 GB peak memory.
+- Results come in a fixed library order instead of bm25 (SERVER_SPEC §6.6): texts before commentaries and targumim, each in TOC order, encoded in the rowid, so paging is a rowid cursor and filters are rowid ranges.
+- **Exit check:** `בראשית ברא` → Genesis 1:1 first; `/v1/complete?q=Ber 2a` → Berakhot 2a as the first item. Load test (40 queries × category filters, 30% second pages, 8 concurrent clients, warm cache, M-series laptop): p50 2.8 ms, **p95 29 ms**, p99 91 ms. Slowest: phrases of very common words inside a sparse category (`"the the"` in Talmud, 60 ms alone). With the laptop short on memory (Gradle daemons running) p95 rose to 196 ms; a cold page cache wasn't measured.
+- Rate limit: 5 requests/s per client, burst 30 (`-rate-limit 0` turns it off for load tests).
+- App: completions as you type, a results screen (Hebrew/English and category chips, infinite scroll), "search in this book", and offline search over downloaded packs, which now carry the book's FTS tables. The normaliser is ported to Kotlin and checked against shared vectors.
+- Not done: Hebrew prefix letters (v2), recent searches, local ref parsing for completion offline, other versions than the defaults.
 
 **Exit:** `בראשית ברא` finds Genesis 1:1 first. `Ber 2a` jumps straight to the daf. p95 under 150 ms.
 
 ## Phase 7: Today, polish, release (M)
-- [ ] Builder and server: `/calendar` from the dump's calendar collections (Israel and diaspora).
-- [ ] App: the Today tab, alt structures (Parashot) in Book TOC, version picker, tablet two-pane, themes, accessibility pass, baseline profiles.
+- [x] Builder and server: `/calendar` from the dump's calendar collections (Israel and diaspora). (`sefaria-calendar` writes `calendar.json`; SERVER_SPEC §6.7.)
+- [x] App: Today on Home (no separate tab), with Israel/diaspora and haftarah-custom settings; the coming week is cached for offline use.
+- [ ] App: alt structures (Parashot) in Book TOC, version picker, tablet two-pane, themes, accessibility pass, baseline profiles.
 - [ ] Licensing: per-version attribution in the UI, an About screen, and a decision on CC-BY-NC versions. Pick an app name that isn't "Sefaria".
 - [ ] Play Store: signing, privacy policy (no data collected), and a closed test track.
 

@@ -6,6 +6,11 @@
 //
 // Each response is stored zlib-compressed (column z), so a pack takes about its
 // download size on the device and is used as downloaded, with no unpacking step.
+//
+// For offline search a pack also holds the book's slice of the search index
+// (package search): FTS5 tables he and en with rowid = slot, and seg, which
+// maps a slot to its ref (as /v1/search shows it) and to its position in the
+// stored section response, so the app cuts snippets from text it already has.
 package pack
 
 import (
@@ -26,6 +31,7 @@ import (
 
 	"sefaria/internal/catalog"
 	"sefaria/internal/ref"
+	"sefaria/internal/search"
 )
 
 // Format is the pack schema version; the app refuses packs of another format.
@@ -47,11 +53,15 @@ type Entry struct {
 const schema = `
 CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE response(key TEXT PRIMARY KEY, z BLOB NOT NULL);
+CREATE TABLE seg(slot INTEGER PRIMARY KEY, ref TEXT NOT NULL, human TEXT NOT NULL, he_ref TEXT NOT NULL, section TEXT NOT NULL, i INTEGER NOT NULL);
 `
 
+// Segments returns the segments of slots [start, end) of a version (corpus.Corpus.Segments).
+type Segments func(v *catalog.Version, start, end int) []string
+
 // Build writes the pack of book b to <dir>/<file>, getting every response from h,
-// the API handler.
-func Build(h http.Handler, buildID string, b *catalog.Book, withLinks bool, dir, file string) (Entry, error) {
+// the API handler, and the text to index from segs.
+func Build(h http.Handler, segs Segments, buildID string, b *catalog.Book, withLinks bool, dir, file string) (Entry, error) {
 	e := Entry{Book: b.Title, He: b.He, File: file, URL: "/v1/b/" + buildID + "/packs/" + file}
 	tmp := fmt.Sprintf("%s/%s.tmp", dir, file)
 	os.Remove(tmp)
@@ -62,7 +72,7 @@ func Build(h http.Handler, buildID string, b *catalog.Book, withLinks bool, dir,
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + schema); err != nil {
+	if _, err := db.Exec("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;" + schema + search.Schema("he") + search.Schema("en")); err != nil {
 		return e, err
 	}
 	tx, err := db.Begin()
@@ -73,6 +83,43 @@ func Build(h http.Handler, buildID string, b *catalog.Book, withLinks bool, dir,
 	put, err := tx.Prepare("INSERT INTO response(key, z) VALUES(?, ?)")
 	if err != nil {
 		return e, err
+	}
+	putSeg, err := tx.Prepare("INSERT INTO seg(slot, ref, human, he_ref, section, i) VALUES(?, ?, ?, ?, ?, ?)")
+	if err != nil {
+		return e, err
+	}
+	putTok := map[string]*sql.Stmt{}
+	for _, lang := range search.Langs {
+		if putTok[lang], err = tx.Prepare("INSERT INTO " + lang + "(rowid, t) VALUES(?, ?)"); err != nil {
+			return e, err
+		}
+	}
+	// index adds the searchable segments of a stored section.
+	index := func(sec ref.Ref, start, end int) error {
+		found := make([]bool, end-start)
+		for _, lang := range search.Langs {
+			v := b.DefaultVersion(lang)
+			if v == nil {
+				continue
+			}
+			for i, s := range segs(v, start, end) {
+				if t := search.Normalize(s); t != "" {
+					if _, err := putTok[lang].Exec(start+i, t); err != nil {
+						return err
+					}
+					found[i] = true
+				}
+			}
+		}
+		for i, ok := range found {
+			if ok {
+				r := ref.At(b, start+i)
+				if _, err := putSeg.Exec(start+i, r.URL(), r.Human(), r.Hebrew(), sec.URL(), i); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
 	}
 	get := func(path string) ([]byte, int) {
 		rec := httptest.NewRecorder()
@@ -107,7 +154,7 @@ func Build(h http.Handler, buildID string, b *catalog.Book, withLinks bool, dir,
 	// Sections, as the reader requests them (both languages, default versions).
 	for slot := 0; slot < b.Slots; {
 		sec := ref.At(b, slot).Section()
-		_, end, err := sec.Slots()
+		start, end, err := sec.Slots()
 		if err != nil {
 			return e, fmt.Errorf("%s slot %d: %w", b.Title, slot, err)
 		}
@@ -118,6 +165,9 @@ func Build(h http.Handler, buildID string, b *catalog.Book, withLinks bool, dir,
 		}
 		if ok {
 			e.Sections++
+			if err := index(sec, start, end); err != nil {
+				return e, err
+			}
 		} else {
 			e.Skipped++
 		}
@@ -143,6 +193,11 @@ func Build(h http.Handler, buildID string, b *catalog.Book, withLinks bool, dir,
 	}
 	if err := tx.Commit(); err != nil {
 		return e, err
+	}
+	for _, lang := range search.Langs {
+		if _, err := db.Exec("INSERT INTO " + lang + "(" + lang + ") VALUES('optimize')"); err != nil {
+			return e, err
+		}
 	}
 	if _, err := db.Exec("VACUUM"); err != nil {
 		return e, err

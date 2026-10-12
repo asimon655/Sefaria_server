@@ -15,9 +15,11 @@ import (
 	"sync"
 	"time"
 
+	"sefaria/internal/calendar"
 	"sefaria/internal/catalog"
 	"sefaria/internal/corpus"
 	"sefaria/internal/ref"
+	"sefaria/internal/search"
 )
 
 // MaxSegments is the largest text response without ?full=1.
@@ -29,10 +31,36 @@ type Server struct {
 	toc      []byte
 	manifest []byte
 	li       *linkIndex
+
+	ix     *searchIndex       // nil when the build has no search.sqlite
+	cal    *calendar.Calendar // nil when the build has no calendar.json
+	titles []titleEntry
+	lim    *limiter
+}
+
+// Default rate limit of /v1/search and /v1/links?with_text=1, per client.
+const (
+	LimitRate  = 5
+	LimitBurst = 30
+)
+
+// An Option configures New.
+type Option func(*Server)
+
+// WithRateLimit sets the per-client rate limit (requests a second, burst);
+// a rate of 0 disables it, e.g. for load tests.
+func WithRateLimit(rate, burst float64) Option {
+	return func(s *Server) {
+		if rate <= 0 {
+			s.lim = nil
+		} else {
+			s.lim = newLimiter(rate, burst)
+		}
+	}
 }
 
 // New returns the API handler; wrap it in Logged to log requests.
-func New(c *corpus.Corpus) (http.Handler, error) {
+func New(c *corpus.Corpus, opts ...Option) (http.Handler, error) {
 	s := &Server{c: c, etag: `"` + c.Catalog.BuildID + `"`}
 	var err error
 	if s.toc, err = os.ReadFile(filepath.Join(c.Dir, "toc.json")); err != nil {
@@ -44,6 +72,26 @@ func New(c *corpus.Corpus) (http.Handler, error) {
 	if s.li, err = newLinkIndex(c.Catalog, s.toc); err != nil {
 		return nil, err
 	}
+	if p := filepath.Join(c.Dir, "search.sqlite"); fileExists(p) {
+		ix, err := search.Open(p)
+		if err != nil {
+			return nil, err
+		}
+		if s.ix, err = newSearchIndex(ix, c.Catalog); err != nil {
+			ix.Close()
+			return nil, err
+		}
+	}
+	if p := filepath.Join(c.Dir, "calendar.json"); fileExists(p) {
+		if s.cal, err = loadCalendar(p, c.Catalog.BuildID); err != nil {
+			return nil, err
+		}
+	}
+	s.titles = titleEntries(c.Catalog)
+	s.lim = newLimiter(LimitRate, LimitBurst)
+	for _, o := range opts {
+		o(s)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /v1/manifest", s.raw(func() []byte { return s.manifest }))
@@ -51,8 +99,11 @@ func New(c *corpus.Corpus) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/books/{title}", s.book)
 	mux.HandleFunc("GET /v1/text/{ref}", s.text)
 	mux.HandleFunc("GET /v1/resolve", s.resolve)
-	mux.HandleFunc("GET /v1/links/{ref}", s.links)
+	mux.HandleFunc("GET /v1/links/{ref}", s.limited(s.links, func(r *http.Request) bool { return r.URL.Query().Get("with_text") == "1" }))
+	mux.HandleFunc("GET /v1/complete", s.complete)
+	mux.HandleFunc("GET /v1/search", s.limited(s.search, nil))
 	mux.HandleFunc("GET /v1/linkcounts/{ref}", s.linkcounts)
+	mux.HandleFunc("GET /v1/calendar", s.calendar)
 	mux.HandleFunc("GET /v1/packs", s.packs)
 	mux.HandleFunc("GET /v1/b/{build}/packs/{file}", s.packFile)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -323,6 +374,11 @@ var gzipPool = sync.Pool{New: func() any {
 	gz, _ := gzip.NewWriterLevel(nil, gzip.BestSpeed)
 	return gz
 }}
+
+func fileExists(p string) bool {
+	_, err := os.Stat(p)
+	return err == nil
+}
 
 func cmpOr(a, b string) string {
 	if a != "" {
