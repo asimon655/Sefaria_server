@@ -3,6 +3,7 @@ module sefaria
 go 1.27.1
 
 require (
+	github.com/klauspost/compress v1.19.2
 	go.mongodb.org/mongo-driver/v2 v2.9.2
 	modernc.org/sqlite v1.60.1
 )

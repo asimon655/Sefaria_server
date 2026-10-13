@@ -102,6 +102,12 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 
 **Exit:** download Shulchan Arukh OC, enable airplane mode, and read, navigate and see its own outgoing links with no errors.
 
+**Library files (2026-10-13), replacing packs** (SERVER_SPEC §7a, design in the "Sefaria data strategy" doc):
+- `sefaria-library` writes one zlib file per book (64 KB blocks, one frozen 32 KB preset dictionary), named by its sha256 and unchanged across builds when the book is, plus one links file for the whole library. 6,504 books in 752.9 MB (packs: 5.1 GB) + 19.8 MB of links. `sefaria-check` reads every line and record back.
+- App: downloads book files instead of packs; text, link counts, connections (also with text between downloaded books) and search all work offline from them. Offline search scans the text instead of FTS tables. `LibraryTest` checks the app's answers against the server's responses on the test corpus; 55 JVM tests pass.
+- Checked on the API 36 emulator: downloaded Genesis (170 KB + 32 KB dictionary + 19.8 MB links file), stopped the server, then read Genesis 34 with link counts, opened 34:1's connections (All 146, Commentary 45, Targum 3, …) and searched "Shechem" (offline results from Genesis).
+- Not done: signed manifest, phone-to-phone sharing, a faster pre-filter for the scan if large libraries need it.
+
 ## Phase 6: Search (M)
 - [x] Builder: normalised FTS index (strip niqqud and cantillation, maqaf → space). (A separate command, `sefaria-index`, like `sefaria-pack`.)
 - [x] Server: `/complete` and `/search` (filters, snippets, cursor paging), with rate limits.
@@ -132,7 +138,6 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 - Lexicon and dictionary popups (`lexicon_entry`, `word_form` are in the dump).
 - Topics, source sheets, and audio.
 - Home-screen widget for Daf Yomi or Parasha.
-- Delta updates for packs between builds.
 - iOS (if the ref and text core moves to Kotlin Multiplatform).
 
 ---

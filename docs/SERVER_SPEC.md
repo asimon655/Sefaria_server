@@ -109,7 +109,8 @@ corpus/
                             line relative to the version's base in text.txt
     report.md / report.json validation report
     links.bin               link records, both directions (Phase 4)
-    packs/                  offline packs + index.json, written by sefaria-pack (Phase 5)
+    packs/                  offline packs + index.json, written by sefaria-pack (Phase 5; superseded by library/)
+    library/                library files + manifest.json, written by sefaria-library (§7a)
     search.sqlite           full-text index, written by sefaria-index (Phase 6, §6.6)
     calendar.json           learning schedules, written by sefaria-calendar (Phase 7, §6.7)
 ```
@@ -172,8 +173,10 @@ Builder budget: under 30 minutes on a laptop, streaming with bounded memory (no 
 | `GET /v1/complete?q=&limit=10` | Title and ref autocomplete (en and he) |
 | `GET /v1/search?q=&book=&category=&lang=he&cursor=` | Full-text search (§6.6) |
 | `GET /v1/calendar?date=YYYY-MM-DD&diaspora=1&custom=ashkenazi` | The day's learning, one item per schedule (§6.7) |
-| `GET /v1/packs` | `[{"book","he","file","url","bytes","sha256","sections","segments"}]` (§7) |
+| `GET /v1/packs` | `[{"book","he","file","url","bytes","sha256","sections","segments"}]` (§7, superseded by `/v1/library`) |
 | `GET /v1/b/{build_id}/packs/{file}` | Offline pack download (supports `Range`, so it's resumable) |
+| `GET /v1/library` | The library manifest: `{"format","build_id","dict","books":[{"book","he","file","bytes"}],"links"}` (§7a) |
+| `GET /v1/library/{file}` | A library file (book, links file or dictionary), named by its sha256: `immutable`, supports `Range` |
 | `GET /healthz`, `GET /metrics` | Ops |
 
 ### 6.3 Payloads
@@ -268,6 +271,8 @@ KISS: there's no hot reload. Write the new build id to `corpus/CURRENT` and rest
 - `GET /v1/calendar?date=YYYY-MM-DD&diaspora=1&custom=ashkenazi` returns `{date, diaspora, custom, items:[{id, title, display, date?, note?, ref, human, he_ref, book, refs?, aliyot?}]}`. The date is required, because "today" depends on the reader's time zone and the response must stay a function of the URL. `diaspora=0` is Israel. `custom` (`ashkenazi` or `sephardi`) picks the haftarah, which comes as its own item (`haftarah`) after the parasha. `date` on an item is the entry's own date when it isn't the day asked (the coming Shabbat); `ref` is the first of `refs`. Errors: 400 `bad_param`, 503 `calendar_unavailable`.
 
 ## 7. Offline packs
+**Superseded by the library files (§7a)**, which the app downloads instead since 2026-10-13. `sefaria-pack` and `/v1/packs` stay until no installed app needs them.
+
 **As built (Phase 5):** one SQLite file per book, written by `sefaria-pack` after `sefaria-build` into `<build>/packs/<n>.sqlite` (`n` = the book's position in the catalog, so file names are safe on any file system), plus `packs/index.json`.
 
 ```sql
@@ -281,12 +286,25 @@ response(key TEXT PRIMARY KEY, z BLOB)      -- zlib-compressed API response
 - **Offline search** (Phase 6): a pack also holds the book's slice of the search index: FTS5 tables `he` and `en` exactly as in `search.sqlite` but with rowid = slot, and `seg(slot, ref, human, he_ref, section, i)`, which gives each indexed slot its display refs and its place in the stored section response, so the app builds snippets from text the pack already holds. Same pack format (1): older packs just have no search tables.
 - Not yet: versions other than the defaults, and delta updates between builds.
 
+## 7a. Library files
+**As built (2026-10-13):** `sefaria-library`, run after `sefaria-build`, writes `<build>/library/`. The server stores data uncompressed and response-ready; the phone keeps this compressed copy and inflates only what it reads.
+
+- **One file per book** (`<sha256>.sfb`): `"SFB1"`, the header length (uint32 LE), a JSON header, then zlib blocks. The header gives the book's titles, the dictionary it needs, the metadata block (the `/v1/books` response) and, per default version, the blocks: `[first slot, offset, length]`. A block inflates to whole lines, one per slot, about 64 KB of text (a longer segment gets a block of its own).
+- **One preset dictionary** (32 KB, deflate's window), trained once with `klauspost/compress/dict` and kept in the corpus root (`library.dict`). Every book file depends on it, so retraining it turns an update into a full download. On 64 KB blocks it gains little (27.1% → 26.2% of raw); it matters for small books, half of which are under one block.
+- **Nothing build-specific in a book file**, so an unchanged book keeps its bytes and its name across builds, and an update downloads only the books whose name changed. (`/v1/books` no longer returns `links_off/n/span` for this reason.)
+- **One links file** (`<sha256>.sfl`) for the whole library, because a link joins two books: kept inside book files, a new commentary would change the book it comments on. `"SFL1"`, header length, JSON header (link types, top TOC categories, and per book its title, the book file the records belong to, and two spans), then per book: a zlib entry (titles, categories, dependence, collective title, schema: enough to group links and format refs into books that aren't downloaded) and its `links.bin` records as zlib-compressed uvarint columns (source start as a delta, source length, target book, target start, target length, type with the coarse flags).
+- **The app answers like the server** from these files: section text with link counts (`/v1/text`), grouped connections with or without text (`/v1/links`), and full-text search by scanning the downloaded text with the shared normaliser (`/v1/search`). The Go test `TestLibrary` writes the app's fixture (the library of the test corpus plus that server's responses) and the app's `LibraryTest` checks it reproduces them exactly.
+- **Sizes** (build 2025-09-21): 6,504 books, 752.9 MB (26.3% of 2,862 MB of default text), plus the links file (19.8 MB, 6.63 M records) and the 32 KB dictionary. The packs were 5.1 GB. Build time: 3.5 min with a new dictionary, 1.5 min after. `sefaria-check` reads every file back and compares each line and record with the corpus.
+- `GET /v1/library` serves `manifest.json`; `GET /v1/library/{file}` serves `.sfb`, `.sfl` and `.dict` files with `Cache-Control: immutable` and `Range`, so a CDN can serve them unchanged. A file's name is its checksum.
+- **Codec decision (2026-10-13): zlib.** Android inflates it with no extra library. zstd with a trained dictionary would be 660 MB instead of 753 MB at the same decode speed, but needs a library on every platform (zstd-jni, libzstd on iOS); zlib's preset dictionary isn't in Apple's Compression framework, .NET's `ZLibStream` or browsers either, so an iOS or desktop port would link libz or drop the dictionary (about 776 MB). Revisit before such a port, and preferably before release: a new codec changes every file name, so every user downloads their library again.
+- Not yet: a signed manifest, sharing books between phones, versions other than the defaults.
+
 ## 8. Operations
 - **Deploy:** one VPS (2 vCPU / 4 GB / 40 GB SSD) running systemd + Caddy (TLS, HTTP/3). An optional Cloudflare layer in front can cache everything, because all endpoints are cacheable.
 - **Config** through flags and environment: `-data`, `-addr`, `-log-level`. There are no hardcoded paths.
 - **Observability:** structured access logs (slog), Prometheus `/metrics` (latency histograms per route, cache hits, build id), and `/healthz`.
 - **Abuse protection:** a per-IP token bucket (5 requests/s, burst 30) on `/search` and `/links?with_text=1`; behind a loopback proxy the client is the last `X-Forwarded-For` address. Over the limit: 429 `rate_limited` with `Retry-After`.
-- **Data refresh:** download a new Sefaria dump, run `sefaria-build`, `sefaria-index`, `sefaria-calendar`, `sefaria-pack` and then `sefaria-check`, write the build id to `corpus/CURRENT`, and restart.
+- **Data refresh:** download a new Sefaria dump, run `sefaria-build`, `sefaria-index`, `sefaria-calendar`, `sefaria-library` and then `sefaria-check`, write the build id to `corpus/CURRENT`, and restart.
 
 ## 9. Testing
 - `internal/ref`: test vectors (§3.3) with round-trips (canonical ↔ human ↔ Hebrew), plus fuzzing (`go test -fuzz`).

@@ -106,6 +106,8 @@ func New(c *corpus.Corpus, opts ...Option) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/calendar", s.calendar)
 	mux.HandleFunc("GET /v1/packs", s.packs)
 	mux.HandleFunc("GET /v1/b/{build}/packs/{file}", s.packFile)
+	mux.HandleFunc("GET /v1/library", s.library)
+	mux.HandleFunc("GET /v1/library/{file}", s.libraryFile)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such endpoint")
 	})
@@ -146,7 +148,13 @@ func (s *Server) book(w http.ResponseWriter, r *http.Request) {
 	s.json(w, r, struct {
 		*catalog.Book
 		Versions []versionInfo `json:"versions"` // shadows the internal version fields
-	}{b, vs})
+		// Positions in links.bin change with every build; leaving them out keeps the
+		// response, and the library book files that store it, the same across builds.
+		// (Zero and omitempty: a "-" tag would not shadow the embedded fields.)
+		LinksOff  int `json:"links_off,omitempty"`
+		LinksN    int `json:"links_n,omitempty"`
+		LinksSpan int `json:"links_span,omitempty"`
+	}{Book: b, Versions: vs})
 }
 
 type textSection struct {
@@ -271,6 +279,35 @@ func (s *Server) packFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
 	w.Header().Set("Content-Type", "application/vnd.sqlite3")
 	w.Header().Set("X-Build-Id", s.c.Catalog.BuildID)
+	http.ServeFile(w, r, path)
+}
+
+// GET /v1/library: library/manifest.json as written by sefaria-library (§7a).
+func (s *Server) library(w http.ResponseWriter, r *http.Request) {
+	body, err := os.ReadFile(filepath.Join(s.c.Dir, "library", "manifest.json"))
+	if err != nil {
+		s.fail(w, r, http.StatusNotFound, "not_found", "this build has no library files")
+		return
+	}
+	s.send(w, r, http.StatusOK, body)
+}
+
+// GET /v1/library/{file}: a book file, the links file or the dictionary. Files are named by their
+// sha256, so a name always means the same bytes: cacheable forever, by any CDN.
+func (s *Server) libraryFile(w http.ResponseWriter, r *http.Request) {
+	file := r.PathValue("file")
+	ext := filepath.Ext(file)
+	if file != filepath.Base(file) || (ext != ".sfb" && ext != ".sfl" && ext != ".dict") {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such library file")
+		return
+	}
+	path := filepath.Join(s.c.Dir, "library", file)
+	if _, err := os.Stat(path); err != nil {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such library file")
+		return
+	}
+	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeFile(w, r, path)
 }
 
