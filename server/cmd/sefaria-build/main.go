@@ -9,7 +9,7 @@
 //	check     invariants, golden refs, and every library file read back
 //
 // The corpus step makes a new build directory; the others run on it, or with
-// -steps and -build on an existing build. <out>/CURRENT names the new build
+// -steps and -build on an existing build. <out>/CURRENT (a symlink) points to the new build
 // only once every step has passed.
 package main
 
@@ -45,7 +45,7 @@ type options struct {
 func main() {
 	var o options
 	flag.StringVar(&o.dump, "dump", "/Volumes/KINGSTON/sefaria_data/dump/sefaria", "mongodump directory")
-	flag.StringVar(&o.out, "out", "/Volumes/KINGSTON/sefaria_dev/corpus", "corpus directory (a build subdirectory is created)")
+	flag.StringVar(&o.out, "out", "../corpus", "corpus directory (a build subdirectory is created)")
 	flag.StringVar(&o.langs, "langs", "he,en", "comma-separated version languages to include")
 	flag.StringVar(&o.books, "books", "", "|-separated book titles to include (default: all)")
 	flag.StringVar(&o.excludeLicense, "exclude-license", "", "comma-separated license prefixes to exclude (e.g. CC-BY-NC,Copyright)")
@@ -69,9 +69,9 @@ func main() {
 		}
 		dir = buildCorpus(o)
 	case dir == "":
-		id, err := os.ReadFile(filepath.Join(o.out, "CURRENT"))
+		var err error
+		dir, err = filepath.EvalSymlinks(filepath.Join(o.out, "CURRENT"))
 		check(err)
-		dir = filepath.Join(o.out, strings.TrimSpace(string(id)))
 	}
 	if run["calendar"] {
 		check(buildCalendar(o.dump, dir))
@@ -95,7 +95,11 @@ func main() {
 		}
 	}
 	if run["corpus"] {
-		check(os.WriteFile(filepath.Join(o.out, "CURRENT"), []byte(filepath.Base(dir)+"\n"), 0o644))
+		// Symlink to a temp name, then rename over CURRENT, so it always points at a build.
+		tmp := filepath.Join(o.out, "CURRENT.tmp")
+		os.Remove(tmp)
+		check(os.Symlink(filepath.Base(dir), tmp))
+		check(os.Rename(tmp, filepath.Join(o.out, "CURRENT")))
 		log.Printf("CURRENT = %s", filepath.Base(dir))
 	}
 	log.Printf("%-40s %6.1fs", "done: "+dir, time.Since(start).Seconds())

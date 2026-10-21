@@ -13,7 +13,7 @@ import (
 )
 
 func main() {
-	root := flag.String("corpus", "/Volumes/KINGSTON/sefaria_dev/corpus", "corpus root (serves the build named in CURRENT)")
+	root := flag.String("corpus", "../corpus", "corpus root (serves the build CURRENT points to)")
 	addr := flag.String("addr", ":8080", "listen address")
 	cert := flag.String("tls-cert", "", "TLS certificate file; with -tls-key, serves HTTPS (HTTP/2 and HTTP/1.1) instead of plain HTTP (HTTP/1.1 and h2c)")
 	key := flag.String("tls-key", "", "TLS key file")

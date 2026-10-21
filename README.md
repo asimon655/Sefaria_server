@@ -15,11 +15,12 @@ server/                    Go module "sefaria"
   internal/corpus          reader (mmap) + writer for text.txt/offsets.bin
   internal/api             HTTP handlers
   cmd/sefaria-server       HTTP server
-corpus/                    full builds (git-ignored); CURRENT names the active build
+Sefaria/                   Android app (its own git repo, see Sefaria/README.md)
+corpus/                    full builds (git-ignored); CURRENT is a symlink to the active build
 devdata/corpus/            small dev-subset builds (git-ignored)
 ```
 
-The input dump is at `/Volumes/KINGSTON/sefaria_data/dump/sefaria`. This drive is exFAT, which has no symlinks and gets macOS `._*` files, so `CURRENT` is a plain text file and `._*` is git-ignored.
+Everything lives in this folder except the input dump, which stays on the external drive at `/Volumes/KINGSTON/sefaria_data/dump/sefaria` (the builder's default `-dump`). The builder and server default to `../corpus`, so run them from `server/`.
 
 ## Commands
 
@@ -36,7 +37,7 @@ go run ./cmd/sefaria-check -corpus ../devdata/corpus
 go run ./cmd/sefaria-build            # -> ../corpus/<build_id>/
 go run ./cmd/sefaria-check
 
-# serve the build named in corpus/CURRENT
+# serve the build corpus/CURRENT points to
 go run ./cmd/sefaria-server -addr :8080
 curl 'localhost:8080/v1/text/Genesis.1?lang=he,en'
 curl 'localhost:8080/v1/resolve?q=Ber%202a:5'

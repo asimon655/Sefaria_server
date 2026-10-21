@@ -96,7 +96,7 @@ The parser ships with a **test-vector file** (`internal/ref/testdata/vectors.tsv
 
 ```
 corpus/
-  CURRENT                   text file holding the active build id (exFAT has no symlinks)
+  CURRENT -> <build_id>     symlink to the active build
   <build_id>/
     manifest.json           build id, dump date, counts, default-version policy
     catalog.json            every book: titles, alt titles, categories, schema tree with shapes
@@ -253,7 +253,7 @@ Optional `with_text=1&lang=he` inlines the text of each linked ref (capped at 20
 Benchmarks live in `internal/api/bench_test.go`, and load tests use `oha`/`wrk` against a recorded request mix.
 
 ### 6.5 Data updates
-KISS: there's no hot reload. Write the new build id to `corpus/CURRENT` and restart the process. Startup is under 1 s and the server is stateless. The ETag changes with the build.
+KISS: there's no hot reload. Point the `corpus/CURRENT` symlink at the new build and restart the process. Startup is under 1 s and the server is stateless. The ETag changes with the build.
 
 ### 6.6 Search
 - **Ref jump:** `/v1/resolve` and `/v1/complete`, served from the in-memory title map plus the ref parser. `/v1/complete?q=` returns `{"items":[{kind,ref,title,he,book}]}`: the query as a ref first when it parses as one below the book level, then books whose title (en, he or alternate) starts with the query, then books with a title word starting with it ("Orach" → Shulchan Arukh, Orach Chayim); primary titles rank above alternate ones, then TOC order.

@@ -22,13 +22,13 @@ type Corpus struct {
 	offsets []byte
 }
 
-// OpenCurrent opens the build named in <root>/CURRENT.
+// OpenCurrent opens the build that the symlink <root>/CURRENT points to.
 func OpenCurrent(root string) (*Corpus, error) {
-	id, err := os.ReadFile(filepath.Join(root, "CURRENT"))
+	dir, err := filepath.EvalSymlinks(filepath.Join(root, "CURRENT"))
 	if err != nil {
 		return nil, err
 	}
-	return Open(filepath.Join(root, strings.TrimSpace(string(id))))
+	return Open(dir)
 }
 
 func Open(dir string) (*Corpus, error) {

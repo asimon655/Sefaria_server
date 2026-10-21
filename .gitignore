@@ -1,6 +1,5 @@
-# macOS / exFAT metadata
+# macOS metadata
 .DS_Store
-._*
 # build outputs and local data
 /corpus/
 /devdata/
