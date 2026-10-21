@@ -30,7 +30,7 @@ _Date: 2026-10-18. Build 2025-09-21-20261013T2345. Server run locally on the lap
 
 ```sh
 # server: go run ./cmd/sefaria-server -addr 127.0.0.1:8080 -rate-limit 0
-SEFARIA_LIBRARY=$PWD/../corpus/CURRENT/library SEFARIA_SERVER=http://127.0.0.1:8080 \
+SEFARIA_LIBRARY=$PWD/../sefaria_dev/corpus/CURRENT/library SEFARIA_SERVER=http://127.0.0.1:8080 \
 SEFARIA_REPORT=/tmp/report.md ./gradlew testDebugUnitTest --tests '*SearchAssessment*' --rerun
 # whole library: add SEFARIA_BOOKS=all SEFARIA_EXTRA_ONLY=1; cold then warm: SEFARIA_REPEAT=1
 ```

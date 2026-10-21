@@ -1,6 +1,6 @@
 # sefaria_dev
 
-A lean, fast Sefaria server plus a native Android app. **Guiding constraint: KISS.** See `docs/` for the [assessment](docs/ASSESSMENT.md), the [server spec](docs/SERVER_SPEC.md), the [app spec](docs/APP_SPEC.md) and the [roadmap](docs/ROADMAP.md).
+A lean, fast Sefaria server plus a native Android app (a separate repo in `../sefaria_app`). **Guiding constraint: KISS.** See `docs/` for the [assessment](docs/ASSESSMENT.md), the [server spec](docs/SERVER_SPEC.md), the [app spec](docs/APP_SPEC.md) and the [roadmap](docs/ROADMAP.md).
 
 ## Layout
 
@@ -15,12 +15,11 @@ server/                    Go module "sefaria"
   internal/corpus          reader (mmap) + writer for text.txt/offsets.bin
   internal/api             HTTP handlers
   cmd/sefaria-server       HTTP server
-Sefaria/                   Android app (its own git repo, see Sefaria/README.md)
 corpus/                    full builds (git-ignored); CURRENT is a symlink to the active build
 devdata/corpus/            small dev-subset builds (git-ignored)
 ```
 
-Everything lives in this folder except the input dump, which stays on the external drive at `/Volumes/KINGSTON/sefaria_data/dump/sefaria` (the builder's default `-dump`). The builder and server default to `../corpus`, so run them from `server/`.
+The server lives here and the app in `../sefaria_app`. The input dump stays on the external drive at `/Volumes/KINGSTON/sefaria_data/dump/sefaria` (the builder's default `-dump`). The builder and server default to `../corpus`, so run them from `server/`.
 
 ## Commands
 
