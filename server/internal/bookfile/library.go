@@ -2,6 +2,7 @@ package bookfile
 
 import (
 	"bytes"
+	"compress/zlib"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,7 @@ type Manifest struct {
 	Dict    Entry   `json:"dict"`
 	Books   []Entry `json:"books"`
 	Links   *Entry  `json:"links,omitempty"` // builds with links
+	Forms   *Entry  `json:"forms,omitempty"` // the Hebrew forms table (hebrew_forms.tsv, zlib), builds with one
 }
 
 // Entry is a file in library/, served as /v1/library/<file>. Its name is its
@@ -32,13 +34,17 @@ type Entry struct {
 	He    string `json:"he,omitempty"`
 	File  string `json:"file"`
 	Bytes int64  `json:"bytes"`
+	// A book's index file (.sfi), listing the blocks of File that hold each word.
+	Index      string `json:"index,omitempty"`
+	IndexBytes int64  `json:"index_bytes,omitempty"`
 }
 
 // SHA256 is the file's checksum, from its name.
 func (e Entry) SHA256() string { return strings.TrimSuffix(e.File, filepath.Ext(e.File)) }
 
 // BuildLibrary writes the library of corpus c into dir: the dictionary, a book
-// file per book, the links file (if c has links) and manifest.json. meta(b) is
+// file and an index file per book, the links file (if c has links), the
+// Hebrew forms table (if c has hebrew_forms.tsv) and manifest.json. meta(b) is
 // book b's metadata (the /v1/books response). Files of earlier runs that are no
 // longer listed are removed.
 func BuildLibrary(c *corpus.Corpus, dir string, dict []byte, block, workers int, meta func(*catalog.Book) ([]byte, error)) (*Manifest, error) {
@@ -105,12 +111,31 @@ func BuildLibrary(c *corpus.Corpus, dir string, dict []byte, block, workers int,
 		m.Links = &e
 	}
 
+	if forms, err := os.ReadFile(filepath.Join(c.Dir, "hebrew_forms.tsv")); err == nil {
+		var buf bytes.Buffer
+		zw, _ := zlib.NewWriterLevel(&buf, zlib.BestCompression)
+		zw.Write(forms)
+		if err := zw.Close(); err != nil {
+			return nil, err
+		}
+		e, err := store(dir, buf.Bytes(), ".sff")
+		if err != nil {
+			return nil, err
+		}
+		m.Forms = &e
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+
 	keep := map[string]bool{m.Dict.File: true, "manifest.json": true}
-	if m.Links != nil {
-		keep[m.Links.File] = true
+	for _, e := range []*Entry{m.Links, m.Forms} {
+		if e != nil {
+			keep[e.File] = true
+		}
 	}
 	for _, e := range m.Books {
 		keep[e.File] = true
+		keep[e.Index] = true
 	}
 	names, err := os.ReadDir(dir)
 	if err != nil {
@@ -147,7 +172,20 @@ func buildBook(c *corpus.Corpus, dir string, dict []byte, block int, meta func(*
 	if err != nil {
 		return err
 	}
-	e.Book, e.He = b.Title, b.He
+	f, err := Open(buf.Bytes(), dict)
+	if err != nil {
+		return err
+	}
+	var ib bytes.Buffer
+	text := func(lang string) []byte { return lines(b.DefaultVersion(lang)) }
+	if err := WriteIndex(&ib, f.Header, e.File, text); err != nil {
+		return err
+	}
+	ie, err := store(dir, ib.Bytes(), ".sfi")
+	if err != nil {
+		return err
+	}
+	e.Book, e.He, e.Index, e.IndexBytes = b.Title, b.He, ie.File, ie.Bytes
 	m.Books[i] = e
 	return nil
 }

@@ -14,6 +14,10 @@ import (
 	"sefaria/internal/hebrew"
 )
 
+// NormalizeVersion names the normaliser's rules. Book index files record it;
+// change it whenever Normalize's output changes, so they are rebuilt.
+const NormalizeVersion = 1
+
 // finals maps Hebrew final letters to their regular forms.
 var finals = map[rune]rune{'ך': 'כ', 'ם': 'מ', 'ן': 'נ', 'ף': 'פ', 'ץ': 'צ'}
 
@@ -49,6 +53,30 @@ func Normalize(s string) string {
 			}
 		}
 		i += n
+		// Fast paths for ASCII and Hebrew letters, which are most of the text;
+		// they give what the general case below would.
+		switch {
+		case r < 0x80:
+			switch {
+			case 'a' <= r && r <= 'z', '0' <= r && r <= '9':
+				emit(r)
+			case 'A' <= r && r <= 'Z':
+				emit(r + 'a' - 'A')
+			case r == '"' || r == '\'' || r == '`':
+			default:
+				sep = true
+			}
+			continue
+		case r >= 0x05D0 && r <= 0x05EA:
+			switch r {
+			case 'ך', 'ם', 'ן', 'ף', 'ץ':
+				r++ // the regular form follows the final one
+			}
+			emit(r)
+			continue
+		case hebrew.IsMark(r):
+			continue
+		}
 		switch {
 		case hebrew.IsMark(r), unicode.Is(unicode.Mn, r), isQuote(r):
 			// dropped without separating: inside a word they are part of it

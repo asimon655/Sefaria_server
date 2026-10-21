@@ -1,17 +1,11 @@
-// Command sefaria-calendar reads the dump's learning-schedule collections,
-// resolves their refs against a corpus build and writes <build>/calendar.json
-// (served by /v1/calendar). Run it after sefaria-build.
-// See docs/SERVER_SPEC.md §6.7.
+// The calendar step (formerly sefaria-calendar): the dump's learning schedules
+// as calendar.json (docs/SERVER_SPEC.md §6.7).
 package main
 
 import (
-	"bufio"
 	"cmp"
-	"encoding/binary"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -52,59 +46,55 @@ var sources = []source{
 	{"daf_weekly", "daf_a_week", calendar.Text{En: "Daf a Week", He: "דף השבוע"}, calendar.WeekBehind},
 }
 
-func main() {
-	dump := flag.String("dump", "/Volumes/KINGSTON/sefaria_data/dump/sefaria", "mongodump directory")
-	root := flag.String("corpus", "/Volumes/KINGSTON/sefaria_dev/corpus", "corpus root (uses the build named in CURRENT)")
-	build := flag.String("build", "", "build directory (default: the one named in CURRENT)")
-	flag.Parse()
-
-	dir := *build
-	if dir == "" {
-		id, err := os.ReadFile(filepath.Join(*root, "CURRENT"))
-		check(err)
-		dir = filepath.Join(*root, strings.TrimSpace(string(id)))
-	}
+// buildCalendar reads the dump's learning-schedule collections, resolves their
+// refs against the build in dir and writes <dir>/calendar.json (§6.7).
+func buildCalendar(dump, dir string) error {
 	c, err := catalog.Load(filepath.Join(dir, "catalog.json"))
-	check(err)
-	terms, err := loadTerms(filepath.Join(*dump, "term.bson"))
-	check(err)
-
-	dafAlts, err := loadDafAlts(filepath.Join(*dump, "index.bson"))
-	check(err)
-
-	b := &builder{c: c, terms: terms, dafAlts: dafAlts, failed: map[string]int{}}
+	if err != nil {
+		return err
+	}
+	terms, err := loadCalendarTerms(filepath.Join(dump, "term.bson"))
+	if err != nil {
+		return err
+	}
+	dafAlts, err := loadDafAlts(filepath.Join(dump, "index.bson"))
+	if err != nil {
+		return err
+	}
+	b := &calBuilder{c: c, terms: terms, dafAlts: dafAlts, failed: map[string]int{}}
 	f := &calendar.File{BuildID: c.BuildID}
 	for _, src := range sources {
 		s := &calendar.Schedule{ID: src.id, Title: src.title, Kind: src.kind}
-		check(eachDoc(filepath.Join(*dump, src.coll+".bson"), func(doc bson.Raw) error {
+		err := eachRaw(filepath.Join(dump, src.coll+".bson"), func(doc bson.Raw) error {
 			if e, ok := b.entry(src.coll, doc); ok {
 				s.Entries = append(s.Entries, e)
 			}
 			return nil
-		}))
+		})
+		if err != nil {
+			return err
+		}
 		slices.SortStableFunc(s.Entries, func(a, b calendar.Entry) int { return cmp.Compare(a.Date, b.Date) })
 		s.Entries = dedupe(s.Entries)
 		if len(s.Entries) > 0 {
-			log.Printf("%-22s %5d entries  %s … %s", src.id, len(s.Entries), s.Entries[0].Date, s.Entries[len(s.Entries)-1].Date)
+			log.Printf("calendar %-22s %5d entries  %s … %s", src.id, len(s.Entries), s.Entries[0].Date, s.Entries[len(s.Entries)-1].Date)
 		}
 		f.Schedules = append(f.Schedules, s)
 	}
 	for r, n := range b.failed {
-		log.Printf("unresolved ref ×%d: %s", n, r)
+		log.Printf("calendar: unresolved ref ×%d: %s", n, r)
 	}
-	out := filepath.Join(dir, "calendar.json")
-	check(calendar.Save(out, f))
-	log.Printf("%s: %d unresolved refs", out, len(b.failed))
+	return calendar.Save(filepath.Join(dir, "calendar.json"), f)
 }
 
-type builder struct {
+type calBuilder struct {
 	c       *catalog.Catalog
 	dafAlts map[string]dafAlt        // "Shekalim" → Jerusalem Talmud Shekalim's "Daf Yomi" struct
 	terms   map[string]calendar.Text // by lower-cased name and English titles
 	failed  map[string]int
 }
 
-func (b *builder) entry(coll string, doc bson.Raw) (calendar.Entry, bool) {
+func (b *calBuilder) entry(coll string, doc bson.Raw) (calendar.Entry, bool) {
 	var e calendar.Entry
 	date, ok := docDate(doc.Lookup("date"))
 	if !ok {
@@ -168,7 +158,7 @@ func (b *builder) entry(coll string, doc bson.Raw) (calendar.Entry, bool) {
 }
 
 // refs resolves Sefaria refs; ones that don't resolve are counted and dropped.
-func (b *builder) refs(in ...string) []calendar.Ref {
+func (b *calBuilder) refs(in ...string) []calendar.Ref {
 	var out []calendar.Ref
 	for _, s := range in {
 		r, err := b.resolve(s)
@@ -200,7 +190,7 @@ func parse(c *catalog.Catalog, s string) (ref.Ref, int, int, error) {
 // resolve parses a ref. A range that runs past the text (the schedules were
 // made against older editions) is cut back: each end that doesn't exist is
 // widened to its section, or its section's section.
-func (b *builder) resolve(s string) (ref.Ref, error) {
+func (b *calBuilder) resolve(s string) (ref.Ref, error) {
 	r, _, _, err := parse(b.c, s)
 	if err == nil || !errors.Is(err, catalog.ErrOutOfRange) {
 		return r, err
@@ -231,7 +221,7 @@ func (b *builder) resolve(s string) (ref.Ref, error) {
 
 // widen resolves s, dropping trailing address parts until it exists, and
 // returns its first (or, with first false, its end) slot.
-func (b *builder) widen(s string, first bool) (*catalog.Book, int, bool) {
+func (b *calBuilder) widen(s string, first bool) (*catalog.Book, int, bool) {
 	sp := strings.LastIndexByte(s, ' ')
 	for {
 		if r, start, end, err := parse(b.c, s); err == nil {
@@ -248,7 +238,7 @@ func (b *builder) widen(s string, first bool) (*catalog.Book, int, bool) {
 // daf resolves a Daf Yomi entry ("Berakhot 2"): both amudim, only amud a on
 // a tractate's last daf (only amud b on a first one, Tamid 25), or the "Daf Yomi" alt structure (Shekalim is learnt
 // in the Jerusalem Talmud).
-func (b *builder) daf(s string) []calendar.Ref {
+func (b *calBuilder) daf(s string) []calendar.Ref {
 	sp := strings.LastIndexByte(s, ' ')
 	n, err := strconv.Atoi(s[sp+1:])
 	if err != nil { // some days carry an ordinary ref ("Mishnah Middot 1:1-2:2")
@@ -282,7 +272,7 @@ func (b *builder) daf(s string) []calendar.Ref {
 
 // parashaHe names a parasha or holiday reading in Hebrew from the term
 // collection; joined parshiot ("Behar-Bechukotai") are named half by half.
-func (b *builder) parashaHe(name string) string {
+func (b *calBuilder) parashaHe(name string) string {
 	if t, ok := b.terms[strings.ToLower(name)]; ok {
 		return t.He
 	}
@@ -352,11 +342,6 @@ func docDate(v bson.RawValue) (string, bool) {
 	return "", false
 }
 
-func str(doc bson.Raw, key string) string {
-	s, _ := doc.Lookup(key).StringValueOK()
-	return s
-}
-
 // strs reads a string or an array of strings.
 func strs(v bson.RawValue) []string {
 	if s, ok := v.StringValueOK(); ok {
@@ -385,7 +370,7 @@ type dafAlt struct {
 // the title the Daf Yomi schedule uses (the book title without "Jerusalem Talmud ").
 func loadDafAlts(path string) (map[string]dafAlt, error) {
 	out := map[string]dafAlt{}
-	err := eachDoc(path, func(doc bson.Raw) error {
+	err := eachRaw(path, func(doc bson.Raw) error {
 		v, err := doc.LookupErr("alt_structs", "Daf Yomi")
 		if err != nil {
 			return nil
@@ -401,9 +386,9 @@ func loadDafAlts(path string) (map[string]dafAlt, error) {
 	return out, err
 }
 
-func loadTerms(path string) (map[string]calendar.Text, error) {
+func loadCalendarTerms(path string) (map[string]calendar.Text, error) {
 	out := map[string]calendar.Text{}
-	err := eachDoc(path, func(doc bson.Raw) error {
+	err := eachRaw(path, func(doc bson.Raw) error {
 		var t struct {
 			Name   string `bson:"name"`
 			Titles []struct {
@@ -434,38 +419,7 @@ func loadTerms(path string) (map[string]calendar.Text, error) {
 	return out, err
 }
 
-// eachDoc streams the documents of a mongodump .bson file.
-func eachDoc(path string, fn func(doc bson.Raw) error) error {
-	f, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	r := bufio.NewReaderSize(f, 1<<20)
-	for {
-		var lenb [4]byte
-		if _, err := io.ReadFull(r, lenb[:]); err == io.EOF {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		n := int(binary.LittleEndian.Uint32(lenb[:]))
-		if n < 5 {
-			return fmt.Errorf("%s: bad document length %d", path, n)
-		}
-		doc := make([]byte, n)
-		copy(doc, lenb[:])
-		if _, err := io.ReadFull(r, doc[4:]); err != nil {
-			return err
-		}
-		if err := fn(bson.Raw(doc)); err != nil {
-			return err
-		}
-	}
-}
-
-func check(err error) {
-	if err != nil {
-		log.Fatal(err)
-	}
+// eachRaw streams the documents of a mongodump .bson file.
+func eachRaw(path string, fn func(doc bson.Raw) error) error {
+	return eachDoc(path, func(_ int64, doc bson.Raw) error { return fn(doc) })
 }

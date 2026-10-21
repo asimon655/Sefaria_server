@@ -67,8 +67,14 @@ Deep link  sefaria-app://ref/{ref}  and  https://<host>/r/{ref}  ─► Reader
 ## 4. Screens
 
 ### 4.1 Library
-- The category tree from `/v1/toc`, cached in Room and refreshed when the server's `build_id` changes. Delete the bundled 7.4 MB `tableofcontent.json` and ship a small gzipped snapshot for first launch, or none at all (show a skeleton instead).
+- The category tree from `/v1/toc`, kept in a file (`files/toc.bin`, §10a) and refreshed when the server's `build_id` changes. Delete the bundled 7.4 MB `tableofcontent.json` and ship a small gzipped snapshot for first launch, or none at all (show a skeleton instead).
 - Category cards show the en/he name and a short description. Books show their title and short description, plus a "downloaded" badge.
+- **Downloads from the list** (2026-10-14):
+  - A book row has a download button. It shows queued, progress (tap to cancel), downloaded, update, or retry.
+  - A category row has a "download all" button that asks first (number of books and size) and then shows how many are done.
+  - The top bar offers the same for the whole level: the entire library at the top, the category inside one.
+  - Downloads run three at a time; the rest wait as queued.
+  - Rows sit 12 dp in from the screen's edges, so the category colour bar isn't flush with the edge.
 - Content language follows the setting (he, en, or both).
 
 ### 4.2 Book TOC
@@ -82,7 +88,7 @@ Deep link  sefaria-app://ref/{ref}  and  https://<host>/r/{ref}  ─► Reader
 ### 4.3 Reader (the core screen)
 - **Continuous, bidirectional scroll** across sections. It opens at any ref (for example `Genesis.17.5`) with that segment scrolled into view and highlighted, then pages forward and backward using `next`/`prev`.
 - **Section headers** (`פרק יז` / `Chapter 17`, `דף ב עמוד א`) appear inline. A sticky header shows the current section.
-- **Segment rows:** a segment number (gematria in Hebrew mode), the text, and a small link-count dot (from `/v1/linkcounts`).
+- **Segment rows:** a segment number (gematria in Hebrew mode), the text, and a small link-count dot (the `link_counts` of the text response).
 - **Layouts:** Hebrew only, English only, bilingual stacked, bilingual side-by-side (tablet/landscape). Alignment is free because slot `i` is the same ref in both languages (SERVER_SPEC §4.2).
 - **Display options:** font size (pinch and slider), Hebrew font (bundled Taamey Frank / SBL Hebrew), toggles for niqqud and cantillation (stripped client-side with Unicode ranges), line spacing, and theme (light, sepia, dark).
 - **Segment tap:** select the segment and open Connections. **Long press:** copy (with the ref citation), share, bookmark, add a note.
@@ -99,8 +105,15 @@ Deep link  sefaria-app://ref/{ref}  and  https://<host>/r/{ref}  ─► Reader
 - One search field:
   1. **Ref detection.** If the input parses as a ref or title (`בראשית א`, `Ber 2a`, `Shulchan Arukh OC 1:1`), the top result is "Go to …". Parsing happens locally first (from the cached title table) and falls back to `/v1/resolve`.
   2. Autocomplete for titles (`/v1/complete`, cached recent results).
-  3. Full-text results (`/v1/search`), with filters for category and book and infinite scroll. When offline, search the FTS tables of downloaded books.
+  3. Full-text results (`/v1/search`), with a scope of any books and categories and infinite scroll. When offline, search the downloaded books with their index files (Search v2 below).
 - Keep recent searches.
+- **Search v2** (built 2026-10-14, SERVER_SPEC §6.6a):
+  - **Scope picker:** search all of the library or any mix of categories and books. A bottom sheet shows the TOC tree with a box per category and book (a category covers all of its books), a title filter, and shortcuts for the whole library and the downloaded books. "Search in this book" from the book page starts with that book. The scope shows as one chip ("Mishnah + Torah +2 more") and is sent as repeated `category=`/`book=`. Not yet: recent scopes.
+  - **Forms:** Hebrew words also match their prefix forms (בשבת, השבת for שבת); the forms used show as chips under the field, and each can be turned off (`drop=`). An "all forms" toggle adds the other forms of the word (`forms=all`). Each hit marks how it matched (exact or a form).
+  - **Online** results come ranked by the server.
+  - **Offline**, results come in two tiers, each in library order: hits where every word matched exactly, then hits that needed a form. The forms table (`hebrew_forms.tsv`, inflated on the phone and read by binary search) and the books' index files (`.sfi`, downloaded with each book) find candidate blocks. Only those blocks are inflated and checked by the same matcher as the server (ported with shared vectors). A line says only downloaded books were searched.
+  - **Parity:** for the books on the phone, offline hits are the server's hits with `order=library`, in the same order. The app's `LibraryTest` checks this on the test corpus for every query in the shared test set.
+  - **Cost:** a query reads the forms table (a few binary searches), each scoped book's index (a few KB), and the candidate blocks (about 1 ms each). No index is loaded into memory between queries.
 
 ### 4.6 Today
 Calendar items from `/v1/calendar` (Parashat HaShavua, Haftarah, Daf Yomi, Mishnah Yomit, Rambam, Halakhah Yomit, ...), with a diaspora/Israel setting. Tapping an item opens the Reader. Optional later: a home-screen widget.
@@ -115,7 +128,7 @@ Interface language (he/en; follows the system by default), content language, the
 
 ## 5. Text rendering
 - The HTML subset (SERVER_SPEC §6.3.1) is parsed into `AnnotatedString` by a small tokenizer, **in the repository layer on `Dispatchers.Default`**. The `UiSegment(ref, number, he: AnnotatedString?, en: AnnotatedString?)` model is precomputed, and composables never parse.
-- `big` → 1.2em, `small` → 0.8em, `b/strong` → bold, `i/em` → italic, `br` → line break, `span.mam-spi-pe` / `mam-spi-samekh` (parasha breaks) → a styled marker, and footnotes become tappable markers that open a tooltip or sheet.
+- `big` → 1.2em, `small` → 0.8em, `b/strong` → bold, `i/em` → italic, `br` → line break, `span.mam-spi-pe` / `mam-spi-samekh` (parasha breaks) → a styled marker. Footnotes (marker and body) are dropped: the server's build removes them (2026-10-14), and the parser drops them from texts cached or downloaded before.
 - Bidi: set `TextDirection.Rtl` or `Ltr` per text block. Don't force `LayoutDirection.Rtl` on the whole app; follow the locale.
 - Niqqud and cantillation toggles are applied during the parse, with the variants cached per segment.
 
@@ -144,7 +157,7 @@ reading_position(book TEXT PK, ref TEXT, offset INTEGER, updated_at INTEGER)
 note(id PK, ref TEXT, body TEXT, created_at INTEGER, updated_at INTEGER)
 ```
 - **Cache eviction:** an LRU on `section.last_access` by total bytes (default 200 MB, configurable). `pinned = 1` (downloaded) rows are never evicted. A WorkManager job trims the cache daily, which removes the hand-rolled median-based shrink.
-- **Packs:** downloaded per book as `.sqlite.zst` from `/v1/packs`, verified by sha256, decompressed into `files/packs/<book>.sqlite`, and opened read-only. Repositories check `packs` first, then the cache, then the network.
+- **Packs** (superseded by library files, §10a): downloaded per book as `.sqlite.zst` from `/v1/packs`, verified by sha256, decompressed into `files/packs/<book>.sqlite`, and opened read-only. Repositories check `packs` first, then the cache, then the network.
 - **Spike (Phase 0):** confirm that FTS5 is available with the bundled SQLite driver. If it isn't, use FTS4 for both packs and the server-side pack builder.
 
 ### 6.3 Repositories
@@ -205,10 +218,27 @@ Choices that are simpler than the spec above; revisit only if a measurement asks
 - **One `cache` table** (key, json, etag, fetched_at, last_access) holds toc, book and section responses verbatim, keyed by request (`text:Genesis.1|he=d,en=d`), instead of separate `toc`/`book`/`version`/`section` tables. Offline packs (Phase 5) use their own schema anyway (SERVER_SPEC §7).
 - **The reader keeps its own section window** in the view model instead of Paging 3. prev/next are computed from the book schema (`core/ref/Navigation.kt`), which matches the server (contract-tested), so paging works offline. `LazyColumn` keys keep the scroll position when sections are prepended.
 - **Repositories return suspend results** (`Load`) for remote data; only user data (bookmarks, history, positions) are Room flows.
-- **The cache is trimmed at app start** (LRU by bytes, 200 MB) instead of a WorkManager job.
+- **WorkManager** (2026-10-14), with Hilt's worker factory:
+  - `MaintenanceWorker`, daily while the phone is idle and the battery isn't low: trims the cache (LRU by bytes, 200 MB), drops version 2's `cache` table (then `VACUUM`), deletes old pack files.
+  - `DownloadWorker`, one unique worker (KEEP) started whenever a download is queued: a foreground `dataSync` worker with a progress notification ("3 of 12 books"). The downloads still run in `DownloadRepository` (its StateFlows drive the UI); the worker resumes the saved queue (`downloads.pending`) after the process ended, waits until the queue is done, and returns `retry` while network failures are pending, so it runs again on a connection (linear 30 s backoff). Android 12+ may refuse the foreground service from the background; then it runs as plain work. The notification permission (Android 13+) is asked once, at the first download.
+- **Storage and startup** (2026-10-14):
+  - **Two databases:** user data stays in `sefaria.db` (version 3). The response cache is `CacheDb` in the app's cache folder (`cacheDir/responses.db`), so "Clear cache" in the app's info empties it and the system may reclaim it. It is never migrated (destructive fallback). Cache reads and writes that fail (the folder emptied while the app runs) fall through to the network instead of failing the request.
+  - **The category tree is a file,** not a cache row: `files/toc.bin`, written once per build in a small binary format (`data/local/TocFile.kt`: pre-order nodes, length-prefixed UTF-8 strings). It loads about 10× faster than decoding the 1.3 MB JSON (JVM, cold: 9.5 ms against 71 ms; interpreted: 71 against 838 ms). It is refetched with `If-None-Match` when the build changes, and served as is when offline.
+  - **Nothing waits on the main thread:** `App` injects its singletons lazily and builds them off the main thread. Only the build id is fetched at once. WorkManager is scheduled once the first frame is drawn and the main thread is idle, and a download worker that starts in a process launched for a screen waits 2 s more (`Startup.settled`).
+- **Navigation bar:** the floating bar is gone; a setting turns the tab labels off, which also makes the bottom bar 56 dp tall instead of 80 dp.
 - **Search** (Phase 6): the field asks `/v1/complete` as you type (debounced) and lists "Go to <ref>" when the query parses as one, matching books, and "Search texts for …", which opens the results screen (`SearchRoute`). The keyboard's search key opens the ref if there is one, else the results. Results come in reading order (SERVER_SPEC §6.6) with infinite scroll, Hebrew/English chips (the language defaults to the query's script) and top-level category chips; there's no local ref parsing yet (completion needs the network) and no recent-searches list. **Offline**, when `/v1/search` fails with a network error, `SearchRepository` searches the downloaded books' packs instead, in TOC order, with the server's normaliser and query syntax ported to Kotlin (`core/text/SearchText.kt`, checked against the shared `normalize.tsv` vectors), and builds snippets from the stored section responses; a line says only downloaded books were searched. The Today tab waits for `/v1/calendar` (Phase 7).
 - **Text is always fetched in both languages**, so switching layout needs no request.
 - **Interface language** (2026-10-11): English and Hebrew string resources; the app follows the device language, and Android 13+ users can pick a per-app language in system settings (`localeConfig`). Settings has an in-app picker (Device / English / עברית): LocaleManager on Android 13+, SharedPreferences + attachBaseContext below it (no AppCompat). A Hebrew interface shows no English (2026-10-11): titles fall back to English only when no Hebrew title exists; descriptions and categories are hidden rather than shown in English; refs and segment numbers follow the interface language (they used to follow the text layout); server error details are replaced by a Hebrew message. An English interface keeps a Hebrew secondary line under titles. The server supplies `he_categories` and `author_names` (from `topics.bson`). Not yet: the text's default layout doesn't follow the interface language.
+- **Search v2** (2026-10-14):
+  - **Matcher:** `core/text/SearchMatch.kt` ports the server's `search.Expand`, `search.Match` and snippets. The forms table is `TsvForms` in tests and `FormsFile` on the phone, a memory-mapped file read by binary search with only its line offsets in memory. Checked against the shared `match.tsv` and `forms.tsv`.
+  - **Index files:** `data/local/IndexFile.kt` reads a book's index (the same hash, Golomb–Rice and gamma coding as the Go writer; a test checks a hash against Go's).
+  - **Storage:** `LibraryStore` keeps an index only while it matches the installed book file and the normaliser version. An updated book drops its old index and is scanned until the new one arrives. The forms table is stored inflated (`<sha256>.forms`) and goes with the last book.
+  - **Downloads:** a book's download fetches its index after the book; the forms table is fetched once, like the dictionary. A background pass fetches the indexes that earlier downloads lack.
+  - **Search:** `OfflineLibrary.search` takes the candidate blocks from the index (tier 1 looks up only the exact words) and verifies them. A `word*` or a book without an index reads every block. `SearchRepository` pages tier 1, then tier 2, across the scoped books in search order (cursor `o:<tier>:<book>:<slot>`).
+  - **Results screen:** the scope chip and sheet, an "all forms" chip, a chip per form (tap to turn it off), and a label on hits that matched a form.
+  - **Tests:** `LibraryTest` checks that the offline hits equal the server's `order=library` responses on the test corpus (forms, all forms, dropped forms, exact only, a two-book scope), and that every word of every block is found in its index.
+  - **Measured** on a laptop JVM with the real files (`OfflineSearchBench`, run with `SEFARIA_LIBRARY` set): across the Bavli, Shulchan Arukh and Mishnah Berurah (43 books), the first page of 20 hits takes 5–41 ms warm and 109 ms at most cold. Reading every hit of a tier takes 0.1–0.8 s. Without index files, מוקצה took 1.08 s instead of 0.11 s.
+  - **Not yet:** checked by hand on a device or emulator, and recent scopes.
 - **Library files** (2026-10-13, replacing the Phase 5 packs): a download is the book's file from `/v1/library` (SERVER_SPEC §7a), plus, the first time, the shared dictionary and the links file. They live in `files/library/` as downloaded (`<sha256>.sfb`, `.dict`, `.sfl`) and are read with `java.util.zip.Inflater`, one block (about 64 KB of text) at a time, with the last 16 blocks kept decoded; no SQLite and no Room table: the installed list is the directory plus each file's header. `OfflineLibrary` answers with the server's rules: a downloaded book's sections in its default versions (with link counts), connections of any segment from the links file (with text when the linked book is downloaded too), and offline search by scanning the downloaded text with `SearchText` (Zohar's Hebrew, the largest book, scans in about 0.3 s on a laptop JVM). The links file serves a book only when the installed book file is the one its records were built for; otherwise the server answers. "Update available" means the server lists another file for the book. The first launch of this version deletes old packs (`files/packs`). Downloads still run in the app scope, resume with `Range`, and check size and sha256 (the file name). Not yet: a Wi-Fi-only setting, the "downloaded" badge, sharing between phones.
 
 ## 11. Testing

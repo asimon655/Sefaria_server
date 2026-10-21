@@ -1,6 +1,16 @@
-// Command sefaria-build turns a Sefaria mongodump into a corpus build:
-// catalog.json, toc.json, text.txt, offsets.bin, manifest.json and a report.
-// See docs/SERVER_SPEC.md §4–5.
+// Command sefaria-build turns a Sefaria mongodump into a corpus build, all the
+// way to what the server serves (docs/SERVER_SPEC.md §4–7a). Steps, in order:
+//
+//	corpus    catalog.json, toc.json, text.txt, offsets.bin, links.bin, manifest.json, report
+//	calendar  calendar.json (the dump's learning schedules)
+//	lexicon   hebrew_forms.tsv (Hebrew word forms for search, from word_form and lexicon_entry)
+//	index     search.sqlite (full-text index)
+//	library   library/ (the app's downloadable book files and links file)
+//	check     invariants, golden refs, and every library file read back
+//
+// The corpus step makes a new build directory; the others run on it, or with
+// -steps and -build on an existing build. <out>/CURRENT names the new build
+// only once every step has passed.
 package main
 
 import (
@@ -11,41 +21,158 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
 
+	"sefaria/internal/api"
+	"sefaria/internal/bookfile"
 	"sefaria/internal/catalog"
 	"sefaria/internal/corpus"
 	"sefaria/internal/ref"
+	"sefaria/internal/search"
 )
 
+var allSteps = []string{"corpus", "calendar", "lexicon", "index", "library", "check"}
+
+type options struct {
+	dump, out, langs, books, excludeLicense string
+}
+
 func main() {
-	dump := flag.String("dump", "/Volumes/KINGSTON/sefaria_data/dump/sefaria", "mongodump directory")
-	out := flag.String("out", "/Volumes/KINGSTON/sefaria_dev/corpus", "corpus directory (a build subdirectory is created)")
-	langs := flag.String("langs", "he,en", "comma-separated version languages to include")
-	books := flag.String("books", "", "|-separated book titles to include (default: all)")
-	excludeLicense := flag.String("exclude-license", "", "comma-separated license prefixes to exclude (e.g. CC-BY-NC,Copyright)")
+	var o options
+	flag.StringVar(&o.dump, "dump", "/Volumes/KINGSTON/sefaria_data/dump/sefaria", "mongodump directory")
+	flag.StringVar(&o.out, "out", "/Volumes/KINGSTON/sefaria_dev/corpus", "corpus directory (a build subdirectory is created)")
+	flag.StringVar(&o.langs, "langs", "he,en", "comma-separated version languages to include")
+	flag.StringVar(&o.books, "books", "", "|-separated book titles to include (default: all)")
+	flag.StringVar(&o.excludeLicense, "exclude-license", "", "comma-separated license prefixes to exclude (e.g. CC-BY-NC,Copyright)")
+	steps := flag.String("steps", strings.Join(allSteps, ","), "comma-separated steps to run, in order: "+strings.Join(allSteps, ", "))
+	build := flag.String("build", "", "existing build directory for steps after corpus (default: <out>/CURRENT)")
+	dictPath := flag.String("dict", "", "library dictionary; trained and written there if missing (default: <out>/library.dict)")
 	flag.Parse()
 
+	run := set(*steps)
+	for s := range run {
+		if !slices.Contains(allSteps, s) {
+			log.Fatalf("unknown step %q (steps: %s)", s, strings.Join(allSteps, ", "))
+		}
+	}
+	start := time.Now()
+	dir := *build
+	switch {
+	case run["corpus"]:
+		if dir != "" {
+			log.Fatal("-build names an existing build; the corpus step makes a new one")
+		}
+		dir = buildCorpus(o)
+	case dir == "":
+		id, err := os.ReadFile(filepath.Join(o.out, "CURRENT"))
+		check(err)
+		dir = filepath.Join(o.out, strings.TrimSpace(string(id)))
+	}
+	if run["calendar"] {
+		check(buildCalendar(o.dump, dir))
+		log.Printf("%-40s %6.1fs", "calendar", time.Since(start).Seconds())
+	}
+	if run["lexicon"] {
+		buildLexicon(o.dump, dir)
+		log.Printf("%-40s %6.1fs", "lexicon", time.Since(start).Seconds())
+	}
+	if run["index"] {
+		buildIndex(dir)
+		log.Printf("%-40s %6.1fs", "index", time.Since(start).Seconds())
+	}
+	if run["library"] {
+		buildLibrary(o.out, dir, *dictPath)
+		log.Printf("%-40s %6.1fs", "library", time.Since(start).Seconds())
+	}
+	if run["check"] {
+		if fails := checkBuild(dir); fails > 0 {
+			log.Fatalf("check: %d failures; CURRENT not changed", fails)
+		}
+	}
+	if run["corpus"] {
+		check(os.WriteFile(filepath.Join(o.out, "CURRENT"), []byte(filepath.Base(dir)+"\n"), 0o644))
+		log.Printf("CURRENT = %s", filepath.Base(dir))
+	}
+	log.Printf("%-40s %6.1fs", "done: "+dir, time.Since(start).Seconds())
+}
+
+func buildIndex(dir string) {
+	c, err := corpus.Open(dir)
+	check(err)
+	start := time.Now()
+	st, err := search.Write(c, filepath.Join(dir, "search.sqlite"), nil, func(lang string, i int) {
+		if i%1000 == 999 {
+			log.Printf("index %s: %d books  %6.1fs", lang, i+1, time.Since(start).Seconds())
+		}
+	})
+	check(err)
+	log.Printf("search.sqlite: he %d rows, en %d rows", st.Rows["he"], st.Rows["en"])
+}
+
+// buildLibrary writes <dir>/library. The dictionary is trained once and kept in
+// the corpus root: every book file depends on it, so retraining makes every book
+// a new download for the app.
+func buildLibrary(root, dir, dictPath string) {
+	c, err := corpus.Open(dir)
+	check(err)
+	h, err := api.New(c)
+	check(err)
+	if dictPath == "" {
+		dictPath = filepath.Join(root, "library.dict")
+	}
+	dict, err := os.ReadFile(dictPath)
+	if os.IsNotExist(err) {
+		var texts [][]byte
+		for _, b := range c.Catalog.Books {
+			for _, v := range b.Versions {
+				if v.Default {
+					texts = append(texts, c.Lines(v, 0, b.Slots))
+				}
+			}
+		}
+		dict, err = bookfile.TrainDict(bookfile.Sample(texts, 30000, 4096))
+		check(err)
+		check(os.WriteFile(dictPath, dict, 0o644))
+		log.Printf("trained a new dictionary: %s (keep it; a new one changes every book file)", dictPath)
+	} else {
+		check(err)
+	}
+	m, err := bookfile.BuildLibrary(c, filepath.Join(dir, "library"), dict, bookfile.Block, runtime.NumCPU(), api.BookMeta(h))
+	check(err)
+	var total int64
+	for _, e := range m.Books {
+		total += e.Bytes
+	}
+	links := "no links"
+	if m.Links != nil {
+		links = fmt.Sprintf("links %.1f MB", float64(m.Links.Bytes)/1e6)
+	}
+	log.Printf("library: %d books, %.1f MB, %s", len(m.Books), float64(total)/1e6, links)
+}
+
+// buildCorpus reads the dump and writes a new build directory, returning it.
+func buildCorpus(o options) string {
 	start := time.Now()
 	rep := newReport()
 	step := func(msg string) { log.Printf("%-40s %6.1fs", msg, time.Since(start).Seconds()) }
 
-	terms, err := loadTerms(*dump + "/term.bson")
+	terms, err := loadTerms(o.dump + "/term.bson")
 	check(err)
-	cats, err := loadCategories(*dump + "/category.bson")
+	cats, err := loadCategories(o.dump + "/category.bson")
 	check(err)
 	var only map[string]bool
-	if *books != "" {
+	if o.books != "" {
 		only = map[string]bool{}
-		for _, t := range strings.Split(*books, "|") {
+		for _, t := range strings.Split(o.books, "|") {
 			only[strings.TrimSpace(t)] = true
 		}
 	}
-	allBooks, rawAlts, err := loadBooks(*dump+"/index.bson", terms, only, rep)
+	allBooks, rawAlts, err := loadBooks(o.dump+"/index.bson", terms, only, rep)
 	check(err)
 	for _, s := range rep.Samples["unsupported_book"] {
 		if strings.Contains(s, "unknown address type") {
@@ -59,11 +186,11 @@ func main() {
 	for _, b := range allBooks {
 		byTitle[b.Title] = b
 	}
-	langSet := set(*langs)
-	excluded := strings.Split(*excludeLicense, ",")
+	langSet := set(o.langs)
+	excluded := strings.Split(o.excludeLicense, ",")
 	shapes := map[*catalog.Book]map[*catalog.Node]*catalog.Shape{}
 	var versions []*versionInfo
-	textsPath := *dump + "/texts.bson"
+	textsPath := o.dump + "/texts.bson"
 	err = eachDoc(textsPath, func(off int64, doc bson.Raw) error {
 		title := str(doc, "title")
 		b := byTitle[title]
@@ -147,7 +274,7 @@ func main() {
 			slugs[a] = true
 		}
 	}
-	authors, err := loadAuthorNames(*dump+"/topics.bson", slugs)
+	authors, err := loadAuthorNames(o.dump+"/topics.bson", slugs)
 	check(err)
 	nameBooks(withText, cats, terms, authors)
 
@@ -155,7 +282,7 @@ func main() {
 	step(fmt.Sprintf("layout + toc: %d books with text", len(ordered)))
 
 	buildID := dumpDate(textsPath) + "-" + start.UTC().Format("20060102T1504")
-	dir := filepath.Join(*out, buildID)
+	dir := filepath.Join(o.out, buildID)
 	check(os.MkdirAll(dir, 0o755))
 
 	// Pass 2: text.txt and offsets.bin in TOC order.
@@ -166,7 +293,7 @@ func main() {
 	c.Link()
 	convertAltStructs(c, rawAlts, terms, rep)
 
-	check(buildLinks(*dump+"/links.bson", *dump+"/index.bson", dir, c, rep))
+	check(buildLinks(o.dump+"/links.bson", o.dump+"/index.bson", dir, c, rep))
 	step(fmt.Sprintf("links: %v records, %v%% of links resolved", rep.Stats["link_records"], rep.Stats["links_resolved_pct"]))
 
 	check(catalog.Save(filepath.Join(dir, "catalog.json"), c))
@@ -177,8 +304,8 @@ func main() {
 		slots += b.Slots
 	}
 	manifest := map[string]any{
-		"build_id": buildID, "built_at": start.UTC().Format(time.RFC3339), "dump": *dump,
-		"dump_date": dumpDate(textsPath), "langs": *langs, "exclude_license": *excludeLicense,
+		"build_id": buildID, "built_at": start.UTC().Format(time.RFC3339), "dump": o.dump,
+		"dump_date": dumpDate(textsPath), "langs": o.langs, "exclude_license": o.excludeLicense,
 		"books": len(ordered), "versions": nVersions, "slots": slots, "format": 1,
 		"default_version_policy": "among versions with >= 50% of the best coverage: highest priority, then isPrimary, then most filled segments, then title",
 	}
@@ -186,8 +313,8 @@ func main() {
 	rep.Stats = manifest
 	rep.Stats["seconds"] = int(time.Since(start).Seconds())
 	check(rep.write(dir))
-	check(os.WriteFile(filepath.Join(*out, "CURRENT"), []byte(buildID+"\n"), 0o644))
-	step("done: " + dir)
+	step("corpus: " + dir)
+	return dir
 }
 
 func attachShapes(n *catalog.Node, shapes map[*catalog.Node]*catalog.Shape) {

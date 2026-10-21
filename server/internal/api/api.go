@@ -6,8 +6,11 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -32,10 +35,12 @@ type Server struct {
 	manifest []byte
 	li       *linkIndex
 
-	ix     *searchIndex       // nil when the build has no search.sqlite
-	cal    *calendar.Calendar // nil when the build has no calendar.json
-	titles []titleEntry
-	lim    *limiter
+	ix        *searchIndex       // nil when the build has no search.sqlite
+	slotLinks [][]uint16         // by book index: each slot's link count (capped), for ranking
+	forms     *search.Forms      // nil when the build has no hebrew_forms.tsv
+	cal       *calendar.Calendar // nil when the build has no calendar.json
+	titles    []titleEntry
+	lim       *limiter
 }
 
 // Default rate limit of /v1/search and /v1/links?with_text=1, per client.
@@ -66,6 +71,9 @@ func New(c *corpus.Corpus, opts ...Option) (http.Handler, error) {
 	if s.toc, err = os.ReadFile(filepath.Join(c.Dir, "toc.json")); err != nil {
 		return nil, err
 	}
+	if s.toc, err = markDependent(s.toc, c.Catalog); err != nil {
+		return nil, fmt.Errorf("toc.json: %w", err)
+	}
 	if s.manifest, err = os.ReadFile(filepath.Join(c.Dir, "manifest.json")); err != nil {
 		return nil, err
 	}
@@ -79,6 +87,18 @@ func New(c *corpus.Corpus, opts ...Option) (http.Handler, error) {
 		}
 		if s.ix, err = newSearchIndex(ix, c.Catalog); err != nil {
 			ix.Close()
+			return nil, err
+		}
+		s.slotLinks = slotLinks(c)
+	}
+	if p := filepath.Join(c.Dir, "hebrew_forms.tsv"); fileExists(p) {
+		f, err := os.Open(p)
+		if err != nil {
+			return nil, err
+		}
+		s.forms, err = search.ReadForms(f)
+		f.Close()
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -102,10 +122,7 @@ func New(c *corpus.Corpus, opts ...Option) (http.Handler, error) {
 	mux.HandleFunc("GET /v1/links/{ref}", s.limited(s.links, func(r *http.Request) bool { return r.URL.Query().Get("with_text") == "1" }))
 	mux.HandleFunc("GET /v1/complete", s.complete)
 	mux.HandleFunc("GET /v1/search", s.limited(s.search, nil))
-	mux.HandleFunc("GET /v1/linkcounts/{ref}", s.linkcounts)
 	mux.HandleFunc("GET /v1/calendar", s.calendar)
-	mux.HandleFunc("GET /v1/packs", s.packs)
-	mux.HandleFunc("GET /v1/b/{build}/packs/{file}", s.packFile)
 	mux.HandleFunc("GET /v1/library", s.library)
 	mux.HandleFunc("GET /v1/library/{file}", s.libraryFile)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
@@ -254,32 +271,17 @@ func versionByID(b *catalog.Book, lang, id string) *catalog.Version {
 	return nil
 }
 
-// GET /v1/packs: packs/index.json as written by sefaria-pack ([] if the build has none).
-func (s *Server) packs(w http.ResponseWriter, r *http.Request) {
-	body, err := os.ReadFile(filepath.Join(s.c.Dir, "packs", "index.json"))
-	if err != nil {
-		body = []byte("[]\n")
+// BookMeta gives a book's /v1/books response from handler h, for the library's
+// book files: the app reads the same metadata offline as online.
+func BookMeta(h http.Handler) func(*catalog.Book) ([]byte, error) {
+	return func(b *catalog.Book) ([]byte, error) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/books/"+url.PathEscape(b.Title), nil))
+		if rec.Code != http.StatusOK {
+			return nil, fmt.Errorf("/v1/books/%s gave %d", b.Title, rec.Code)
+		}
+		return rec.Body.Bytes(), nil
 	}
-	s.send(w, r, http.StatusOK, body)
-}
-
-// GET /v1/b/{build}/packs/{file}: a pack download. Immutable per build; Range requests
-// (resumed downloads) are handled by http.ServeFile.
-func (s *Server) packFile(w http.ResponseWriter, r *http.Request) {
-	file := r.PathValue("file")
-	if r.PathValue("build") != s.c.Catalog.BuildID || file != filepath.Base(file) || !strings.HasSuffix(file, ".sqlite") {
-		s.fail(w, r, http.StatusNotFound, "not_found", "no such pack in build "+s.c.Catalog.BuildID)
-		return
-	}
-	path := filepath.Join(s.c.Dir, "packs", file)
-	if _, err := os.Stat(path); err != nil {
-		s.fail(w, r, http.StatusNotFound, "not_found", "no such pack")
-		return
-	}
-	w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-	w.Header().Set("Content-Type", "application/vnd.sqlite3")
-	w.Header().Set("X-Build-Id", s.c.Catalog.BuildID)
-	http.ServeFile(w, r, path)
 }
 
 // GET /v1/library: library/manifest.json as written by sefaria-library (§7a).
@@ -292,12 +294,15 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	s.send(w, r, http.StatusOK, body)
 }
 
-// GET /v1/library/{file}: a book file, the links file or the dictionary. Files are named by their
-// sha256, so a name always means the same bytes: cacheable forever, by any CDN.
+// libraryExts are the files a build's library directory serves (SERVER_SPEC §7a).
+var libraryExts = map[string]bool{".sfb": true, ".sfi": true, ".sfl": true, ".sff": true, ".dict": true}
+
+// GET /v1/library/{file}: a book file, its index file, the links file, the forms table or the
+// dictionary. Files are named by their sha256, so a name always means the same bytes:
+// cacheable forever, by any CDN.
 func (s *Server) libraryFile(w http.ResponseWriter, r *http.Request) {
 	file := r.PathValue("file")
-	ext := filepath.Ext(file)
-	if file != filepath.Base(file) || (ext != ".sfb" && ext != ".sfl" && ext != ".dict") {
+	if file != filepath.Base(file) || !libraryExts[filepath.Ext(file)] {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such library file")
 		return
 	}
@@ -442,6 +447,44 @@ func Logged(next http.Handler) http.Handler {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(sw, r)
-		slog.Info("request", "method", r.Method, "path", r.URL.RequestURI(), "status", sw.status, "ms", float64(time.Since(start).Microseconds())/1000)
+		slog.Info("request", "proto", r.Proto, "method", r.Method, "path", r.URL.RequestURI(), "status", sw.status, "ms", float64(time.Since(start).Microseconds())/1000)
 	})
+}
+
+// markDependent sets "dependent": true on the tree's commentary and targum books
+// (search.IsDependent), so an app can order downloaded books the way search does
+// without reading each book's metadata. Done at load, so existing builds get it too.
+func markDependent(toc []byte, c *catalog.Catalog) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(toc))
+	dec.UseNumber()
+	var t map[string]any
+	if err := dec.Decode(&t); err != nil {
+		return nil, err
+	}
+	var walk func(nodes any)
+	walk = func(nodes any) {
+		list, _ := nodes.([]any)
+		for _, x := range list {
+			n, _ := x.(map[string]any)
+			if n == nil {
+				continue
+			}
+			if n["kind"] == "book" {
+				if title, _ := n["title"].(string); title != "" {
+					if b := c.BookByTitle(title); b != nil && search.IsDependent(b) {
+						n["dependent"] = true
+					}
+				}
+			}
+			walk(n["children"])
+		}
+	}
+	walk(t["tree"])
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(t); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
 }

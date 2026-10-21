@@ -147,3 +147,19 @@ func (t Table) Overlapping(off, n, span, a, b int) []Rec {
 	}
 	return out
 }
+
+// Counts returns the number of links touching each slot of [a, b) of the book
+// whose records are [off, off+n) with longest source interval span. Links to a
+// whole section (SrcCoarse) are not counted, as a segment query doesn't list them.
+func (t Table) Counts(off, n, span, a, b int) []int {
+	c := make([]int, b-a)
+	for _, r := range t.Overlapping(off, n, span, a, b) {
+		if r.SrcCoarse() {
+			continue
+		}
+		for s := max(a, int(r.SrcStart)); s < min(b, int(r.SrcEnd)); s++ {
+			c[s-a]++
+		}
+	}
+	return c
+}

@@ -108,6 +108,8 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 - Checked on the API 36 emulator: downloaded Genesis (170 KB + 32 KB dictionary + 19.8 MB links file), stopped the server, then read Genesis 34 with link counts, opened 34:1's connections (All 146, Commentary 45, Targum 3, …) and searched "Shechem" (offline results from Genesis).
 - Not done: signed manifest, phone-to-phone sharing, a faster pre-filter for the scan if large libraries need it.
 
+**One builder (2026-10-13):** `sefaria-build` now runs every step (corpus, calendar, index, library, check) and moves `CURRENT` only when the check passes; `sefaria-calendar`, `-index`, `-library`, `-check` and `-pack` are gone, as are packs on the server and `/v1/linkcounts` (counts come in the text response).
+
 ## Phase 6: Search (M)
 - [x] Builder: normalised FTS index (strip niqqud and cantillation, maqaf → space). (A separate command, `sefaria-index`, like `sefaria-pack`.)
 - [x] Server: `/complete` and `/search` (filters, snippets, cursor paging), with rate limits.
@@ -123,6 +125,57 @@ P0 Foundations ─► P1 Builder v1 ─► P2 Server v1 ─► P3 App MVP reader
 - Not done: Hebrew prefix letters (v2), recent searches, local ref parsing for completion offline, other versions than the defaults.
 
 **Exit:** `בראשית ברא` finds Genesis 1:1 first. `Ber 2a` jumps straight to the daf. p95 under 150 ms.
+
+## Phase 6b: Search v2 (M–L)
+Design: SERVER_SPEC §6.6a and §7a (book index files), APP_SPEC §4.5. The design was decided on 2026-10-14 after measurements on the full corpus:
+- 52% of Hebrew tokens are a prefix letter plus another word.
+- Sefaria's `word_form` covers 82% of Hebrew tokens.
+- Weighting its readings by refs separates בשבת (ב + שבת) from משה (not מ + שה).
+- Per-book block indexes cost about 13% of the library.
+
+- [x] Query test set: `internal/search/testdata/queries.tsv`, with must-hit and must-not refs. (A first draft of 59 lines plus 2 known gaps, written from memory of the sources; still to be checked by hand and grown past 60 Hebrew queries.)
+- [x] Builder: the `lexicon` step writes `hebrew_forms.tsv` from `word_form` and `lexicon_entry` (ref-weighted readings, legal prefix chains, the 50% rule, all forms), with a report of its coverage per category.
+- [x] Shared matcher (`search.Match`): verification, the match kind per word, and snippets. Vectors are shared with the app.
+- [x] Server:
+  - expansion and verification in `/v1/search`;
+  - ranking (match kind, idf, proximity, length, link prior) under a candidate cap, with prior buckets in the rowid;
+  - repeated `book`/`category` scope;
+  - the `expand`, `forms`, `drop` and `order` parameters, and `match`/`forms`/`total` in the response.
+- [x] Library: a `.sfi` index file per book (block postings keyed by truncated hashes) and the forms table in the manifest. The check step verifies that every index lists exactly the words of its book.
+- [x] App:
+  - download index files with books, and the forms table once;
+  - offline search over candidate blocks, in two tiers;
+  - the scope picker, form chips and the "all forms" toggle.
+
+**Exit:**
+- Every query in the test set passes on the server.
+- `/v1/search` p95 stays under 150 ms with expansion and ranking (same load test as Phase 6).
+- On the test corpus, the app's offline hits equal the server's `order=library` hits for every test query (`LibraryTest`).
+- Index files add at most 15% to the library's size.
+- An offline search of a common word across the Talmud, Shulchan Arukh and Mishnah Berurah answers in under 300 ms on a laptop JVM.
+
+**Status (2026-10-14): built; exit checks pass, except p95 on 2 cores.** Details are in SERVER_SPEC §6.6a and §7a and APP_SPEC §4.5 and §10a.
+- `lexicon` step: 45 s and 1.0 GB peak. `hebrew_forms.tsv` has 99,929 words and 4.4 MB, covering 83.3% of Hebrew tokens. Readings weighted by refs keep משה from matching שה and כהן from matching הן.
+- **Server:**
+  - expansion (only a phrase's first word takes forms), verification with `search.Match`, ranking (BM25-style with kind weights, proximity, and link and text priors that multiply), two-tier library order, and repeated scope;
+  - the index is rebuilt as format 2 (prior buckets in the rowid, idf tables): 1.06 GB, 12.7 min;
+  - `Normalize` has fast paths (2.4×, the same output on 770 k sampled segments); Latin diacritics fold as in the app.
+- **Test set:** 59 of 59 pass; 2 known gaps are full against defective spelling (שיעור / שִׁעוּר). Tuning against it moved the priors from added to multiplied, set b = 0.3, and replaced bucket-level link priors with per-slot counts.
+- **Latency** (8 clients, the Phase 6 mix):
+  - ranked p95 84 ms on all laptop cores, **200 ms on 2 cores** (`GOMAXPROCS=2`), over the 150 ms target for a 2-vCPU VPS under that load;
+  - library order p95 25 ms;
+  - a single ranked query takes 40–120 ms on 2 cores; the worst case is a phrase of very common words (about 450 ms, FTS5's own cost).
+
+  Options are in SERVER_SPEC §6.6a. Heap is 186 MB.
+- **Library:** index files 109.6 MB, **14.6%** of the book files (200 MB before bit-coding the postings); forms table 0.96 MB.
+- **App:** 60 JVM tests pass. They cover the shared match vectors, the forms table read from a file, every index word found in its block, a hash equal to Go's, and offline hits equal to the server's library-order responses (forms, all forms, dropped forms, exact only, a two-book scope).
+  - Offline, across 43 big books (Bavli, Shulchan Arukh, Mishnah Berurah), the first page of 20 hits takes 5–41 ms warm and 109 ms at most cold, on a laptop JVM. Index files make reading a tier to its end about 10× faster (מוקצה: 0.11 s against 1.08 s).
+- Not done:
+  - checked by hand on the emulator;
+  - the test set checked by hand;
+  - spelling variants, abbreviations and divine names;
+  - recent scopes;
+  - the 2-core p95.
 
 ## Phase 7: Today, polish, release (M)
 - [x] Builder and server: `/calendar` from the dump's calendar collections (Israel and diaspora). (`sefaria-calendar` writes `calendar.json`; SERVER_SPEC §6.7.)

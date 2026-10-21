@@ -137,4 +137,91 @@ func (w *walker) segment(v bson.RawValue) string {
 
 var normalizer = strings.NewReplacer("\r", "", "\n", "<br>")
 
-func normalize(s string) string { return strings.TrimSpace(normalizer.Replace(s)) }
+// normalize cleans a segment as stored: line breaks as <br>, and no footnotes.
+func normalize(s string) string { return strings.TrimSpace(stripFootnotes(normalizer.Replace(s))) }
+
+// Footnotes come as a marker and a body: <sup class="footnote-marker">1</sup>
+// <i class="footnote">…</i>, the body possibly holding <i> of its own. The
+// library doesn't show them (2026-10-14), so the build drops both. The dump
+// spells the class many ways (FOOTNOTE, “footnote”, ""footnote"", a missing
+// quote, endFootnote for the JPS textual notes), so a <sup> or <i> whose
+// attributes mention "footnote" is a footnote, and a plain <sup> right before a
+// footnote body is its marker. A body whose </i> is missing (mostly notes that
+// end their segment) is dropped to the end of the segment, as the app's parser
+// does; a marker without </sup>, and other malformed markup, stay.
+func stripFootnotes(s string) string {
+	if !strings.Contains(strings.ToLower(s), "footnote") {
+		return s
+	}
+	var b strings.Builder
+	for k := 0; k < len(s); {
+		name, end, note := footnoteTag(s[k:])
+		switch {
+		case name == "sup":
+			close := indexFold(s[k+end:], "</sup>")
+			if close < 0 {
+				break
+			}
+			after := k + end + close + len("</sup>")
+			if _, _, next := footnoteTag(strings.TrimLeft(s[after:], " ")); note || next {
+				k = after
+				continue
+			}
+		case name == "i" && note:
+			close := closingI(s[k+end:])
+			if close < 0 { // unclosed: the rest of the segment is the note
+				return b.String()
+			}
+			k += end + close
+			continue
+		}
+		b.WriteByte(s[k])
+		k++
+	}
+	return b.String()
+}
+
+// indexFold is strings.Index ignoring ASCII case, for tags like </SUP>.
+func indexFold(s, sub string) int {
+	for k := 0; k+len(sub) <= len(s); k++ {
+		if strings.EqualFold(s[k:k+len(sub)], sub) {
+			return k
+		}
+	}
+	return -1
+}
+
+// footnoteTag reads the tag that s starts with, if it is a <sup> or an <i>:
+// its name, its length, and whether its attributes mention "footnote".
+func footnoteTag(s string) (name string, n int, note bool) {
+	switch {
+	case strings.HasPrefix(s, "<sup>") || strings.HasPrefix(s, "<sup "):
+		name = "sup"
+	case strings.HasPrefix(s, "<i>") || strings.HasPrefix(s, "<i "):
+		name = "i"
+	default:
+		return "", 0, false
+	}
+	n = strings.IndexByte(s, '>')
+	if n < 0 {
+		return "", 0, false
+	}
+	return name, n + 1, strings.Contains(strings.ToLower(s[:n]), "footnote")
+}
+
+// closingI returns the index just past the </i> that closes an <i> opened
+// before s, counting the <i> elements opened inside; -1 if there is none.
+func closingI(s string) int {
+	depth := 1
+	for k := 0; k < len(s); k++ {
+		switch {
+		case strings.HasPrefix(s[k:], "</i>"):
+			if depth--; depth == 0 {
+				return k + len("</i>")
+			}
+		case strings.HasPrefix(s[k:], "<i>") || strings.HasPrefix(s[k:], "<i "):
+			depth++
+		}
+	}
+	return -1
+}

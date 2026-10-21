@@ -2,7 +2,9 @@ package api
 
 import (
 	"net/http/httptest"
+	"net/url"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -10,9 +12,11 @@ import (
 type searchResp struct {
 	Lang string
 	Hits []struct {
-		Ref, Human, Book, Snippet string
-		HeRef                     string `json:"he_ref"`
+		Ref, Human, Book, Snippet, Match string
+		HeRef                            string `json:"he_ref"`
 	}
+	Forms map[string][]string
+	Total int
 	Next  string
 	Error *struct{ Code string }
 }
@@ -100,6 +104,81 @@ func TestSearch(t *testing.T) {
 		"/v1/search?q=x&cursor=!":      400,
 		"/v1/search?q=x&book=Nope":     404,
 		"/v1/search?q=x&category=Nope": 404,
+	} {
+		if rec := get(t, h, path, nil); rec.Code != code {
+			t.Errorf("%s: %d, want %d", path, rec.Code, code)
+		}
+	}
+}
+
+// Forms, tiers, ranking and scope (SERVER_SPEC §6.6a), on Leviticus with the
+// forms table of search/testdata/forms.tsv.
+func TestSearchForms(t *testing.T) {
+	h := fixture(t)
+	var r searchResp
+	refs := func(path string) []string {
+		t.Helper()
+		r = searchResp{}
+		if rec := get(t, h, path, &r); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+		return r.refs()
+	}
+	q := "/v1/search?q=" + url.QueryEscape("שבת")
+	// Ranked: the exact hit first; the prefix form (השבת) after it.
+	if got := refs(q); !slices.Equal(got, []string{"Leviticus.1.2", "Leviticus.1.1"}) || r.Hits[0].Match != "exact" || r.Hits[1].Match != "prefix" || r.Total != 2 {
+		t.Errorf("ranked: %v %+v", got, r)
+	}
+	if !slices.Equal(r.Forms["שבת"], []string{"בשבת", "השבת"}) {
+		t.Errorf("forms: %v", r.Forms)
+	}
+	if !strings.Contains(r.Hits[1].Snippet, "<b>הַשַּׁבָּת</b>") {
+		t.Errorf("snippet: %s", r.Hits[1].Snippet)
+	}
+	// Library order: tier 1, then tier 2, one hit a page.
+	var paged []string
+	cursor := ""
+	for range 5 {
+		paged = append(paged, refs(q+"&order=library&limit=1&cursor="+url.QueryEscape(cursor))...)
+		if cursor = r.Next; cursor == "" {
+			break
+		}
+	}
+	if !slices.Equal(paged, []string{"Leviticus.1.2", "Leviticus.1.1"}) {
+		t.Errorf("library pages: %v", paged)
+	}
+	if got := refs(q + "&expand=0"); !slices.Equal(got, []string{"Leviticus.1.2"}) || r.Forms != nil {
+		t.Errorf("expand=0: %v %v", got, r.Forms)
+	}
+	if got := refs(q + "&drop=" + url.QueryEscape("השבת")); !slices.Equal(got, []string{"Leviticus.1.2"}) {
+		t.Errorf("drop: %v", got)
+	}
+	// שה matches השה, not משה.
+	if got := refs("/v1/search?q=" + url.QueryEscape("שה")); !slices.Equal(got, []string{"Leviticus.1.4"}) {
+		t.Errorf("שה: %v", got)
+	}
+	// All forms: ויאמר is a form of אמר.
+	if got := refs("/v1/search?q=" + url.QueryEscape("אמר")); len(got) != 0 {
+		t.Errorf("אמר without all forms: %v", got)
+	}
+	if got := refs("/v1/search?q=" + url.QueryEscape("אמר") + "&forms=all"); !slices.Equal(got, []string{"Leviticus.1.3"}) || r.Hits[0].Match != "form" {
+		t.Errorf("אמר, all forms: %v", got)
+	}
+	// Scope: the union of repeated books and categories.
+	if got := refs(q + "&book=Genesis&book=Leviticus"); len(got) != 2 {
+		t.Errorf("two books: %v", got)
+	}
+	if got := refs(q + "&category=Liturgy&book=Genesis"); len(got) != 0 {
+		t.Errorf("scope without Leviticus: %v", got)
+	}
+	if got := refs(q + "&category=Liturgy&category=Tanakh/Torah"); len(got) != 2 {
+		t.Errorf("two categories: %v", got)
+	}
+	for path, code := range map[string]int{
+		q + "&order=x":                  400,
+		q + "&cursor=zz":                400,
+		q + "&order=library&cursor=3.a": 400,
+		q + "&book=Leviticus&book=Nope": 404,
 	} {
 		if rec := get(t, h, path, nil); rec.Code != code {
 			t.Errorf("%s: %d, want %d", path, rec.Code, code)

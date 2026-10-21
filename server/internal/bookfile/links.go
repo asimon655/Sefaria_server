@@ -20,6 +20,9 @@ import (
 // two books, so keeping links out of the book files lets those stay unchanged
 // when another book adds links to them.
 //
+// Like a book file it holds nothing build-specific (no build id), so it keeps its
+// name until some link changes.
+//
 // Layout: "SFL1", the header's length (uint32, little-endian), the header (JSON),
 // then the data. A book's records are zlib-compressed columns of uvarints, in
 // links.bin order (by source start): source start (as the difference from the
@@ -30,7 +33,6 @@ const LinksMagic = "SFL1"
 
 type LinksHeader struct {
 	Format     int         `json:"format"`
-	BuildID    string      `json:"build_id"`
 	LinkTypes  []string    `json:"link_types"`
 	Categories []Category  `json:"categories"` // top TOC categories, in TOC order
 	Books      []LinksBook `json:"books"`      // catalog order
@@ -65,7 +67,7 @@ type BookMeta struct {
 // WriteLinks writes the links file of a catalog to w: recs(b) gives book b's
 // records, files[i] the file name of book i.
 func WriteLinks(w io.Writer, cat *catalog.Catalog, cats []Category, files []string, recs func(*catalog.Book) []links.Rec) error {
-	h := LinksHeader{Format: Format, BuildID: cat.BuildID, LinkTypes: cat.LinkTypes, Categories: cats, Books: make([]LinksBook, len(cat.Books))}
+	h := LinksHeader{Format: Format, LinkTypes: cat.LinkTypes, Categories: cats, Books: make([]LinksBook, len(cat.Books))}
 	var data bytes.Buffer
 	zw, _ := zlib.NewWriterLevel(&data, zlib.BestCompression)
 	put := func(p []byte) (Span, error) {

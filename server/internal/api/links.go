@@ -226,31 +226,5 @@ func (s *Server) links(w http.ResponseWriter, r *http.Request) {
 // counts returns the number of links touching each slot of [start, end),
 // matching what a segment query lists (section-level links are not counted).
 func (s *Server) counts(b *catalog.Book, start, end int) []int {
-	n := make([]int, end-start)
-	for _, rec := range s.c.Links.Overlapping(b.LinksOff, b.LinksN, b.LinksSpan, start, end) {
-		if rec.SrcCoarse() {
-			continue
-		}
-		for slot := max(start, int(rec.SrcStart)); slot < min(end, int(rec.SrcEnd)); slot++ {
-			n[slot-start]++
-		}
-	}
-	return n
-}
-
-// GET /v1/linkcounts/{ref}: {"ref", "first", "counts": [...]} per segment.
-func (s *Server) linkcounts(w http.ResponseWriter, r *http.Request) {
-	rf, start, end, ok := s.parse(w, r, r.PathValue("ref"))
-	if !ok {
-		return
-	}
-	if end-start > MaxSegments {
-		s.fail(w, r, http.StatusBadRequest, "too_large", "counts are served for up to "+strconv.Itoa(MaxSegments)+" segments")
-		return
-	}
-	first := 1
-	if seg := ref.At(rf.Book, start); len(seg.Sections) > 0 {
-		first = seg.Number()
-	}
-	s.json(w, r, map[string]any{"ref": rf.URL(), "first": first, "counts": s.counts(rf.Book, start, end)})
+	return s.c.Links.Counts(b.LinksOff, b.LinksN, b.LinksSpan, start, end)
 }

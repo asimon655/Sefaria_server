@@ -54,14 +54,14 @@ func TestParse(t *testing.T) {
 		`"unclosed phrase`:    `"unclosed phrase"`,
 		`God's "own words" x`: `"gods" AND "own words" AND "x"`,
 	} {
-		if got := Expr(Parse(q)); got != want {
+		if got := Expr(Expand(Parse(q), nil, Expansion{})); got != want {
 			t.Errorf("Parse(%q) = %s, want %s", q, got, want)
 		}
 	}
 }
 
 func TestSnippet(t *testing.T) {
-	terms := Parse(`ברא creat*`)
+	terms := Expand(Parse(`ברא creat*`), nil, Expansion{})
 	if got, want := Snippet(`בְּרֵאשִׁ֖ית <big>בָּרָ֣א</big> אֱלֹהִ֑ים`, terms), `בְּרֵאשִׁ֖ית <b>בָּרָ֣א</b> אֱלֹהִ֑ים`; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
@@ -113,7 +113,7 @@ func TestSearch(t *testing.T) {
 		{`ויבר*`, -1, 1 << 62, []int64{RowID(0, 5)}},
 		{`אלהימ`, -1, 1 << 62, []int64{RowID(0, 0), RowID(0, 5), RowID(3, 1), RowID(3, 2)}},
 	} {
-		got, err := ix.Search(context.Background(), "he", Parse(c.q), c.after, c.before, 10)
+		got, err := ix.Search(context.Background(), "he", Expand(Parse(c.q), nil, Expansion{}), c.after, c.before, 10)
 		if err != nil {
 			t.Fatal(c.q, err)
 		}

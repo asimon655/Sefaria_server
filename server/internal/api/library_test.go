@@ -85,16 +85,34 @@ func TestLibrary(t *testing.T) {
 	if m.Links == nil || len(m.Books) != len(c.Catalog.Books) || m.Dict.Bytes != int64(len(testDict)) {
 		t.Fatalf("manifest = %+v", m)
 	}
+	// Index files, and the forms table.
+	for i, e := range m.Books {
+		ib, err := os.ReadFile(filepath.Join(dir, e.Index))
+		must(t, err)
+		ix, err := bookfile.OpenIndex(ib)
+		must(t, err)
+		if ix.Header.SFB != e.File || int64(len(ib)) != e.IndexBytes {
+			t.Errorf("%s: index header %+v", c.Catalog.Books[i].Title, ix.Header)
+		}
+		if c.Catalog.Books[i].Title == "Leviticus" {
+			if got := ix.Blocks("he", "שבת"); len(got) != 1 {
+				t.Errorf("Leviticus: שבת in blocks %v", got)
+			}
+		}
+	}
+	if m.Forms == nil {
+		t.Error("no forms table in the manifest")
+	}
 	again, err := bookfile.BuildLibrary(c, dir, testDict, 8, 2, meta)
 	must(t, err)
-	if again.Links.SHA256() != m.Links.SHA256() || again.Books[0].SHA256() != m.Books[0].SHA256() {
+	if again.Links.SHA256() != m.Links.SHA256() || again.Books[0].SHA256() != m.Books[0].SHA256() || again.Books[0].Index != m.Books[0].Index {
 		t.Error("building twice gives different files")
 	}
 	lb, err := os.ReadFile(filepath.Join(dir, m.Links.File))
 	must(t, err)
 	l, err := bookfile.OpenLinks(lb)
 	must(t, err)
-	if l.BuildID != "test-build" || len(l.Books) != 3 || l.Books[0].File != m.Books[0].File || len(l.LinkTypes) != 2 {
+	if len(l.Books) != len(c.Catalog.Books) || l.Books[0].File != m.Books[0].File || len(l.LinkTypes) != 2 {
 		t.Fatalf("links header = %+v", l.LinksHeader)
 	}
 	for i, b := range c.Catalog.Books {
@@ -145,9 +163,16 @@ func TestLibrary(t *testing.T) {
 		"withtext-rashi":    "/v1/links/Genesis.1.1?with_text=1&lang=he,en&book=Rashi_on_Genesis",
 		"withtext-haggadah": "/v1/links/Genesis.2?with_text=1&lang=he,en&book=Pesach_Haggadah",
 		"links-genesis-2":   "/v1/links/Genesis.2",
-		"search-he":         "/v1/search?q=he1&lang=he",
-		"search-prefix":     "/v1/search?q=rash*&lang=he",
-		"search-phrase-en":  "/v1/search?q=%22en0+x%22&lang=en",
+		// Search in library order, which the phone reproduces offline (SERVER_SPEC §6.6a).
+		"search-he":          "/v1/search?q=he1&lang=he&order=library",
+		"search-prefix":      "/v1/search?q=rash*&lang=he&order=library",
+		"search-phrase-en":   "/v1/search?q=%22en0+x%22&lang=en&order=library",
+		"search-forms":       "/v1/search?q=" + url.QueryEscape("שבת") + "&order=library",
+		"search-forms-sheh":  "/v1/search?q=" + url.QueryEscape("שה") + "&order=library",
+		"search-forms-all":   "/v1/search?q=" + url.QueryEscape("אמר") + "&forms=all&order=library",
+		"search-forms-drop":  "/v1/search?q=" + url.QueryEscape("שבת") + "&drop=" + url.QueryEscape("השבת") + "&order=library",
+		"search-forms-off":   "/v1/search?q=" + url.QueryEscape("שבת") + "&expand=0&order=library",
+		"search-forms-scope": "/v1/search?q=" + url.QueryEscape("שבת") + "&book=Genesis&book=Leviticus&order=library",
 	} {
 		rec := get(t, h, path, nil)
 		if rec.Code != 200 {
@@ -179,6 +204,13 @@ func TestLibraryRoutes(t *testing.T) {
 	h.ServeHTTP(rr, req)
 	if rr.Code != 206 || rr.Body.String() != "...." {
 		t.Errorf("range: %d %q", rr.Code, rr.Body.String())
+	}
+	// every kind of file the manifest names: books, index files, links, forms, dictionary
+	for _, name := range []string{"ab.sfi", "ab.sfl", "ab.sff", "ab.dict"} {
+		must(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o644))
+		if rec := get(t, h, "/v1/library/"+name, nil); rec.Code != 200 {
+			t.Errorf("%s: %d", name, rec.Code)
+		}
 	}
 	for _, p := range []string{"/v1/library/manifest.json", "/v1/library/..%2Fcatalog.json", "/v1/library/missing.sfb"} {
 		if rec := get(t, h, p, nil); rec.Code != 404 {

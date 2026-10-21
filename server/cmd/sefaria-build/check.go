@@ -1,23 +1,28 @@
-// Command sefaria-check validates a corpus build: structural invariants and
-// golden refs with known content. It exits non-zero on any failure.
+// The check step (formerly sefaria-check): structural invariants, golden refs
+// with known content, and every library file read back. Failures are printed.
 package main
 
 import (
+	"bytes"
+	"compress/zlib"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
 	"sefaria/internal/bookfile"
+	"sefaria/internal/catalog"
 	"sefaria/internal/corpus"
 	"sefaria/internal/hebrew"
 	"sefaria/internal/ref"
+	"sefaria/internal/search"
 )
 
 type golden struct {
@@ -30,7 +35,7 @@ type golden struct {
 var goldens = []golden{
 	{"Genesis 1", "he", 31, "בראשית ברא אלהים"},
 	{"Genesis 1:30-2:3", "he", 5, ""},
-	{"Genesis 1:1", "en", 1, "beginning"},
+	{"Genesis 1:1", "en", 1, "heaven and earth"}, // not "beginning": that was in a footnote, which the build drops
 	{"Exodus 1:1", "he", 1, "ואלה שמות"},
 	{"Berakhot 2a", "he", 0, "מאימתי"},
 	{"Berakhot 2a:1-2b:3", "he", 0, ""},
@@ -41,13 +46,12 @@ var goldens = []golden{
 	{"Mishneh Torah, Foundations of the Torah 1:1", "he", 1, "יסוד היסודות"},
 }
 
-func main() {
-	root := flag.String("corpus", "/Volumes/KINGSTON/sefaria_dev/corpus", "corpus root (uses CURRENT)")
-	flag.Parse()
-	c, err := corpus.OpenCurrent(*root)
+// checkBuild validates the build in dir and returns the number of failures.
+func checkBuild(dir string) int {
+	c, err := corpus.Open(dir)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
+		fmt.Println("FAIL", err)
+		return 1
 	}
 	fails := 0
 	fail := func(format string, args ...any) {
@@ -112,9 +116,7 @@ func main() {
 		versions += len(b.Versions)
 	}
 	fmt.Printf("\nbuild %s: %d books, %d versions, %d failures\n", c.Catalog.BuildID, books, versions, fails)
-	if fails > 0 {
-		os.Exit(1)
-	}
+	return fails
 }
 
 func trim(s string, n int) string {
@@ -164,7 +166,7 @@ func checkLibrary(c *corpus.Corpus, fail func(string, ...any)) {
 		fail("library dictionary: %v", err)
 		return
 	}
-	var bytes, raw int64
+	var size, raw, indexBytes int64
 	var inflate time.Duration
 	for i, e := range m.Books {
 		b := c.Catalog.Books[i]
@@ -173,7 +175,7 @@ func checkLibrary(c *corpus.Corpus, fail func(string, ...any)) {
 			fail("library %s: %v", b.Title, err)
 			continue
 		}
-		bytes += int64(len(p))
+		size += int64(len(p))
 		if sum := sha256.Sum256(p); hex.EncodeToString(sum[:]) != e.SHA256() || e.Book != b.Title {
 			fail("library %s: checksum or title mismatch", b.Title)
 			continue
@@ -199,6 +201,20 @@ func checkLibrary(c *corpus.Corpus, fail func(string, ...any)) {
 			if err != nil || len(segs) != b.Slots || strings.Join(segs, "\n")+"\n" != string(want) {
 				fail("library %s %s: text differs from the corpus (%v)", b.Title, lang, err)
 			}
+		}
+		indexBytes += checkIndex(dir, e, f, c, b, fail)
+	}
+	if m.Forms != nil {
+		want, err := os.ReadFile(filepath.Join(c.Dir, "hebrew_forms.tsv"))
+		zb, err2 := os.ReadFile(filepath.Join(dir, m.Forms.File))
+		if err != nil || err2 != nil {
+			fail("library forms: %v %v", err, err2)
+		} else if zr, err := zlib.NewReader(bytes.NewReader(zb)); err != nil {
+			fail("library forms: %v", err)
+		} else if got, err := io.ReadAll(zr); err != nil || string(got) != string(want) {
+			fail("library forms: differs from hebrew_forms.tsv (%v)", err)
+		} else {
+			fmt.Printf("ok   library forms: %.1f MB (%.1f MB inflated)\n", float64(len(zb))/1e6, float64(len(got))/1e6)
 		}
 	}
 	if m.Links == nil {
@@ -230,6 +246,56 @@ func checkLibrary(c *corpus.Corpus, fail func(string, ...any)) {
 		}
 		fmt.Printf("ok   library links: %d records, %.1f MB\n", recs, float64(len(lb))/1e6)
 	}
-	fmt.Printf("ok   library: %d books, %.1f MB (%.1f%% of %.0f MB of text), inflated in %.1fs\n",
-		len(m.Books), float64(bytes)/1e6, 100*float64(bytes)/float64(raw), float64(raw)/1e6, inflate.Seconds())
+	fmt.Printf("ok   library: %d books, %.1f MB (%.1f%% of %.0f MB of text), inflated in %.1fs; index files %.1f MB (%.1f%% of the books)\n",
+		len(m.Books), float64(size)/1e6, 100*float64(size)/float64(raw), float64(raw)/1e6, inflate.Seconds(),
+		float64(indexBytes)/1e6, 100*float64(indexBytes)/float64(max(size, 1)))
+}
+
+// checkIndex checks a book's index file: its checksum, that it belongs to the
+// book file, and that every word of every block is found in that block.
+// It returns the file's size.
+func checkIndex(dir string, e bookfile.Entry, f *bookfile.File, c *corpus.Corpus, b *catalog.Book, fail func(string, ...any)) int64 {
+	if e.Index == "" {
+		fail("library %s: no index file", b.Title)
+		return 0
+	}
+	p, err := os.ReadFile(filepath.Join(dir, e.Index))
+	if err != nil {
+		fail("library %s: index: %v", b.Title, err)
+		return 0
+	}
+	if sum := sha256.Sum256(p); hex.EncodeToString(sum[:]) != strings.TrimSuffix(e.Index, ".sfi") || int64(len(p)) != e.IndexBytes {
+		fail("library %s: index checksum or size mismatch", b.Title)
+		return int64(len(p))
+	}
+	ix, err := bookfile.OpenIndex(p)
+	if err != nil || ix.Header.SFB != e.File || ix.Header.Norm != search.NormalizeVersion {
+		fail("library %s: index header %+v (%v)", b.Title, ix, err)
+		return int64(len(p))
+	}
+	for _, t := range f.Header.Texts {
+		rest := c.Lines(b.DefaultVersion(t.Lang), 0, b.Slots)
+		for k := range t.Blocks {
+			end := b.Slots
+			if k+1 < len(t.Blocks) {
+				end = int(t.Blocks[k+1][0])
+			}
+			seen := map[string]bool{}
+			for range end - int(t.Blocks[k][0]) {
+				i := bytes.IndexByte(rest, '\n')
+				for _, w := range search.Tokens(string(rest[:i])) {
+					if seen[w] {
+						continue
+					}
+					seen[w] = true
+					if !slices.Contains(ix.Blocks(t.Lang, w), k) {
+						fail("library %s %s: index misses %q in block %d", b.Title, t.Lang, w, k)
+						return int64(len(p))
+					}
+				}
+				rest = rest[i+1:]
+			}
+		}
+	}
+	return int64(len(p))
 }

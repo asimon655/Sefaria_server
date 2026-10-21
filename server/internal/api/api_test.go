@@ -41,6 +41,11 @@ func fixtureCorpus(t *testing.T) (http.Handler, *corpus.Corpus) {
 		Dependence: "Commentary", BaseTextTitles: []string{"Genesis"}, CollectiveTitle: "Rashi",
 		Root: &catalog.Node{Key: "Rashi on Genesis", En: "Rashi on Genesis", AddressTypes: []string{"Perek", "Pasuk", "Comment"},
 			Shape: &catalog.Shape{Sub: []*catalog.Shape{{Sub: []*catalog.Shape{{N: 2}, {N: 1}}}}}}}
+	// Hebrew text for search forms (SERVER_SPEC §6.6a); the forms table is search/testdata/forms.tsv.
+	exo := &catalog.Book{Title: "Leviticus", He: "ויקרא", Categories: []string{"Tanakh", "Torah"},
+		Root: &catalog.Node{Key: "Leviticus", En: "Leviticus", AddressTypes: []string{"Perek", "Pasuk"},
+			Shape: &catalog.Shape{Sub: []*catalog.Shape{{N: 4}}}}}
+	exoText := []string{"זָכוֹר אֶת יוֹם הַשַּׁבָּת לְקַדְּשׁוֹ", "שַׁבָּת שַׁבָּתוֹן הוּא לָכֶם", "וַיֹּאמֶר מֹשֶׁה אֶל הָעָם", "וְאַיֵּה הַשֶּׂה לְעֹלָה"}
 	w, err := corpus.NewWriter(dir)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +61,7 @@ func fixtureCorpus(t *testing.T) (http.Handler, *corpus.Corpus) {
 		w.Add(v, lines)
 		b.Versions = append(b.Versions, v)
 	}
-	for _, b := range []*catalog.Book{gen, hag, rashi} {
+	for _, b := range []*catalog.Book{gen, hag, rashi, exo} {
 		b.Slots = b.Root.Layout(0)
 	}
 	addVersion(gen, "he", true, func(i int) string { return fmt.Sprintf("he%d", i) })
@@ -64,10 +69,11 @@ func fixtureCorpus(t *testing.T) (http.Handler, *corpus.Corpus) {
 	addVersion(gen, "en", false, func(i int) string { return fmt.Sprintf("alt%d", i) })
 	addVersion(hag, "he", true, func(i int) string { return fmt.Sprintf("hag%d", i) })
 	addVersion(rashi, "he", true, func(i int) string { return fmt.Sprintf("rashi%d", i) })
+	addVersion(exo, "he", true, func(i int) string { return exoText[i] })
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	cat := &catalog.Catalog{BuildID: "test-build", Books: []*catalog.Book{gen, hag, rashi}, LinkTypes: []string{"commentary", "quotation"}}
+	cat := &catalog.Catalog{BuildID: "test-build", Books: []*catalog.Book{gen, hag, rashi, exo}, LinkTypes: []string{"commentary", "quotation"}}
 	// books: 0 Genesis, 1 Haggadah, 2 Rashi. Slots: Genesis 1:1=0, 1:2=1, 2:1=3; Rashi 1:1:1=0, 1:1:2=1, 1:2:1=2
 	recs := links.Assemble([]links.Link{
 		{ABook: 0, AStart: 0, AEnd: 1, BBook: 2, BStart: 0, BEnd: 1, Type: 0},                // Genesis 1:1 - Rashi 1:1:1
@@ -80,6 +86,9 @@ func fixtureCorpus(t *testing.T) (http.Handler, *corpus.Corpus) {
 	must(t, catalog.Save(filepath.Join(dir, "catalog.json"), cat))
 	must(t, os.WriteFile(filepath.Join(dir, "toc.json"), []byte(`{"build_id":"test-build","tree":[]}`), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"build_id":"test-build"}`), 0o644))
+	forms, err := os.ReadFile("../search/testdata/forms.tsv")
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(dir, "hebrew_forms.tsv"), forms, 0o644))
 	c, err := corpus.Open(dir)
 	must(t, err)
 	_, err = search.Write(c, filepath.Join(dir, "search.sqlite"), nil, nil)
@@ -260,19 +269,11 @@ func TestLinks(t *testing.T) {
 	}
 }
 
+// Link counts ride in the text response (there is no /v1/linkcounts).
 func TestLinkCounts(t *testing.T) {
 	h := fixture(t)
-	var c struct {
-		First  int
-		Counts []int
-	}
-	get(t, h, "/v1/linkcounts/Genesis.1", &c)
-	if c.First != 1 || !slices.Equal(c.Counts, []int{2, 1, 0}) {
-		t.Errorf("Genesis 1 counts = %+v", c)
-	}
-	get(t, h, "/v1/linkcounts/Genesis.2", &c)
-	if !slices.Equal(c.Counts, []int{0, 0}) { // the haggadah links the whole chapter, not each verse
-		t.Errorf("Genesis 2 counts = %+v", c)
+	if rec := get(t, h, "/v1/linkcounts/Genesis.1", nil); rec.Code != 404 {
+		t.Errorf("/v1/linkcounts: %d, want 404", rec.Code)
 	}
 	var text struct {
 		Sections []struct {
@@ -282,5 +283,9 @@ func TestLinkCounts(t *testing.T) {
 	get(t, h, "/v1/text/Genesis.1", &text)
 	if !slices.Equal(text.Sections[0].LinkCounts, []int{2, 1, 0}) {
 		t.Errorf("text link_counts = %v", text.Sections[0].LinkCounts)
+	}
+	get(t, h, "/v1/text/Genesis.2", &text)
+	if !slices.Equal(text.Sections[0].LinkCounts, []int{0, 0}) { // the haggadah links the whole chapter, not each verse
+		t.Errorf("Genesis 2 link_counts = %v", text.Sections[0].LinkCounts)
 	}
 }

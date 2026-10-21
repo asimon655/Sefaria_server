@@ -1,0 +1,87 @@
+# The search test set (SERVER_SPEC §6.6a), run against a full build by
+# TestQueries in internal/api (SEFARIA_CORPUS=<corpus root> go test ./internal/api -run TestQueries).
+# DRAFT 2026-10-14: written from memory of the sources; to be checked by hand.
+#
+# query<TAB>parameters (as in a URL; "-" for none)<TAB>refs that must be among
+# the first 20 ranked hits<TAB>refs that must not match at all ("-" for none).
+# Refs are URL refs, space-separated; a section ref (Eruvin.13b) accepts any of
+# its segments. A line starting with "!" is a known gap: it runs and is
+# reported, but doesn't fail the test (so the test says when it starts passing).
+
+# Tanakh: well-known verses
+בראשית ברא	-	Genesis.1.1	-
+"שמע ישראל"	-	Deuteronomy.6.4	-
+"ואהבת לרעך כמוך"	-	Leviticus.19.18	-
+"לך לך"	category=Tanakh/Torah	Genesis.12.1	-
+"נעשה ונשמע"	category=Tanakh/Torah	Exodus.24.7	-
+"צדק צדק תרדף"	-	Deuteronomy.16.20	-
+"קול דממה דקה"	-	I_Kings.19.12	-
+"השמים מספרים כבוד אל"	-	Psalms.19.2	-
+"תורה צוה לנו משה"	-	Deuteronomy.33.4	-
+"אם אשכחך ירושלם"	-	Psalms.137.5	-
+"ראשית חכמה יראת"	category=Tanakh	Psalms.111.10	-
+"תחלת חכמה יראת"	category=Tanakh	Proverbs.9.10	-
+"ויהי ערב ויהי בקר"	book=Genesis	Genesis.1.5	-
+"אנכי יהוה אלהיך"	category=Tanakh/Torah	Exodus.20.2 Deuteronomy.5.6	-
+
+# Prefix forms: what they find, and what they must not
+שבת	book=Exodus	Exodus.20.8 Exodus.31.16	-
+שבת	book=Exodus&expand=0	Exodus.20.10	Exodus.20.8 Exodus.31.16
+שבת	book=Exodus&drop=השבת	Exodus.20.10	Exodus.20.8 Exodus.31.16
+שה	book=Genesis	Genesis.22.7 Genesis.22.8 Genesis.30.32	Genesis.18.2
+שה	category=Tanakh/Torah	-	Exodus.2.10 Exodus.14.31
+הן	category=Tanakh/Torah	-	Genesis.14.18
+דבר	book=Numbers	-	Numbers.1.1
+לשה	category=Tanakh/Torah	-	Genesis.18.2
+בית	book=Genesis	Genesis.28.17	-
+בית	book=Genesis&order=library	-	Genesis.1.1
+מלך	book=Genesis	Genesis.14.1 Genesis.14.18	-
+חכמה	book=Proverbs	Proverbs.1.7 Proverbs.4.7	-
+כהן	book=Genesis	Genesis.14.18 Genesis.41.45	-
+"ותקרא שמו משה"	book=Exodus	Exodus.2.10	-
+תורה	book=Deuteronomy	Deuteronomy.33.4 Deuteronomy.31.9	-
+ירושלם	book=Psalms	Psalms.122.2 Psalms.137.5	-
+
+# All forms
+אמר	book=Genesis	-	Genesis.1.3
+ברא	book=Genesis	-	Genesis.1.21
+ברא	book=Genesis&forms=all	Genesis.1.21	-
+
+# Mishnah
+"מאימתי קורין את שמע"	category=Mishnah	Mishnah_Berakhot.1.1	-
+"אלו דברים שאין להם שעור"	-	Mishnah_Peah.1.1	-
+# Full spelling (שיעור) against the Mishnah's defective spelling (שִׁעוּר): needs spelling variants.
+!"אלו דברים שאין להם שיעור"	-	Mishnah_Peah.1.1	-
+"על שלשה דברים העולם עומד"	-	Pirkei_Avot.1.2	-
+"הוי דן את כל האדם לכף זכות"	-	Pirkei_Avot.1.6	-
+"שנים אוחזין בטלית"	-	Mishnah_Bava_Metzia.1.1	-
+"ארבעה אבות נזיקין"	-	Mishnah_Bava_Kamma.1.1	-
+"מצוה גוררת מצוה"	category=Mishnah	Pirkei_Avot.4.2	-
+"כל המקים נפש אחת"	category=Mishnah	Mishnah_Sanhedrin.4.5	-
+!"כל המקיים נפש אחת"	category=Mishnah	Mishnah_Sanhedrin.4.5	-
+"אם אין אני לי מי לי"	-	Pirkei_Avot.1.14	-
+
+# Talmud
+"אלו ואלו דברי אלהים חיים"	category=Talmud/Bavli	Eruvin.13b	-
+"כל ישראל ערבים זה בזה"	category=Talmud/Bavli	Shevuot.39a	-
+"דינא דמלכותא דינא"	category=Talmud/Bavli	Nedarim.28a Gittin.10b Bava_Kamma.113a	-
+"המוציא מחבירו עליו הראיה"	category=Talmud/Bavli	Bava_Kamma.46a	-
+"אין מקרא יוצא מידי פשוטו"	category=Talmud/Bavli	Shabbat.63a	-
+"תלמוד גדול שהתלמוד מביא לידי מעשה"	category=Talmud/Bavli	Kiddushin.40b	-
+"מאימתי קורין את שמע"	category=Talmud/Bavli	Berakhot.2a	-
+"ושננתם לבניך"	category=Talmud/Bavli	Kiddushin.30a	-
+
+# Halakhah
+"יתגבר כארי"	category=Halakhah	Shulchan_Arukh,_Orach_Chayim.1.1	-
+"שויתי ה' לנגדי תמיד"	book=Shulchan_Arukh,_Orach_Chayim	Shulchan_Arukh,_Orach_Chayim.1.1	-
+תפילין	book=Shulchan_Arukh,_Orach_Chayim	Shulchan_Arukh,_Orach_Chayim.25	-
+"יסוד היסודות ועמוד החכמות"	-	Mishneh_Torah,_Foundations_of_the_Torah.1.1	-
+
+# Scope: unions of books and categories
+"שמע ישראל"	book=Deuteronomy&category=Mishnah	Deuteronomy.6.4	-
+"מאימתי קורין את שמע"	book=Genesis&category=Talmud/Bavli	Berakhot.2a	-
+
+# English
+"When God began to create"	book=Genesis	Genesis.1.1	-
+"Let there be light"	-	Genesis.1.3	-
+"Hear, O Israel"	book=Deuteronomy	Deuteronomy.6.4	-
