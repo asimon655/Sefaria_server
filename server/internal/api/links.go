@@ -13,7 +13,7 @@ import (
 	"sefaria/internal/ref"
 )
 
-// Link groups (SERVER_SPEC §6.3.5). Commentaries on the queried book come first,
+// Link groups (SERVER_SPEC §6.5). Commentaries on the queried book come first,
 // then targumim, then the target books' top categories in TOC order, then
 // commentaries on other books that quote this text.
 const (

@@ -41,7 +41,7 @@ func fixtureCorpus(t *testing.T) (http.Handler, *corpus.Corpus) {
 		Dependence: "Commentary", BaseTextTitles: []string{"Genesis"}, CollectiveTitle: "Rashi",
 		Root: &catalog.Node{Key: "Rashi on Genesis", En: "Rashi on Genesis", AddressTypes: []string{"Perek", "Pasuk", "Comment"},
 			Shape: &catalog.Shape{Sub: []*catalog.Shape{{Sub: []*catalog.Shape{{N: 2}, {N: 1}}}}}}}
-	// Hebrew text for search forms (SERVER_SPEC §6.6a); the forms table is search/testdata/forms.tsv.
+	// Hebrew text for search forms (SERVER_SPEC §6.6); the forms table is search/testdata/forms.tsv.
 	exo := &catalog.Book{Title: "Leviticus", He: "ויקרא", Categories: []string{"Tanakh", "Torah"},
 		Root: &catalog.Node{Key: "Leviticus", En: "Leviticus", AddressTypes: []string{"Perek", "Pasuk"},
 			Shape: &catalog.Shape{Sub: []*catalog.Shape{{N: 4}}}}}

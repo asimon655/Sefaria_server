@@ -111,7 +111,7 @@ func TestSearch(t *testing.T) {
 	}
 }
 
-// Forms, tiers, ranking and scope (SERVER_SPEC §6.6a), on Leviticus with the
+// Forms, tiers, ranking and scope (SERVER_SPEC §6.6), on Leviticus with the
 // forms table of search/testdata/forms.tsv.
 func TestSearchForms(t *testing.T) {
 	h := fixture(t)

@@ -15,7 +15,7 @@ import (
 	"sefaria/internal/search"
 )
 
-// A book index file (docs/SERVER_SPEC.md §7a, "<sha256>.sfi") tells the phone
+// A book index file (docs/SERVER_SPEC.md §7, "<sha256>.sfi") tells the phone
 // which blocks of a book file hold a word, so an offline search inflates only
 // those blocks and verifies them with the matcher.
 //

@@ -1,5 +1,5 @@
 // Command sefaria-build turns a Sefaria mongodump into a corpus build, all the
-// way to what the server serves (docs/SERVER_SPEC.md §4–7a). Steps, in order:
+// way to what the server serves (docs/SERVER_SPEC.md §4–7). Steps, in order:
 //
 //	corpus    catalog.json, toc.json, text.txt, offsets.bin, links.bin, manifest.json, report
 //	calendar  calendar.json (the dump's learning schedules)

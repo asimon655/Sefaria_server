@@ -86,7 +86,7 @@ type searchHit struct {
 	HeRef   string `json:"he_ref"`
 	Book    string `json:"book"`
 	Snippet string `json:"snippet"`
-	Match   string `json:"match"` // exact, prefix or form (SERVER_SPEC §6.6a)
+	Match   string `json:"match"` // exact, prefix or form (SERVER_SPEC §6.6)
 }
 
 type searchResult struct {
@@ -181,7 +181,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request) {
 var errBadCursor = errors.New("bad cursor")
 
 // A ranked search scores verified candidates until it has RankLimit of them
-// (K in SERVER_SPEC §6.6a) or has verified RankTokens tokens, whichever comes
+// (K in SERVER_SPEC §6.6) or has verified RankTokens tokens, whichever comes
 // first: verifying is most of its time, and long segments cost more. They are
 // taken bucket by bucket, so when a query has more, the most linked segments
 // are the ones ranked. Both limits depend only on the build and the query, so

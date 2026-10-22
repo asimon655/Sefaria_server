@@ -32,6 +32,8 @@ type Server struct {
 	c        *corpus.Corpus
 	etag     string
 	toc      []byte
+	tocDB    []byte // toc as SQLite (/v1/toc.sqlite), and its gzip
+	tocDBGz  []byte
 	manifest []byte
 	li       *linkIndex
 
@@ -73,6 +75,9 @@ func New(c *corpus.Corpus, opts ...Option) (http.Handler, error) {
 	}
 	if s.toc, err = markDependent(s.toc, c.Catalog); err != nil {
 		return nil, fmt.Errorf("toc.json: %w", err)
+	}
+	if s.tocDB, s.tocDBGz, err = tocDB(s.toc); err != nil {
+		return nil, fmt.Errorf("toc.sqlite: %w", err)
 	}
 	if s.manifest, err = os.ReadFile(filepath.Join(c.Dir, "manifest.json")); err != nil {
 		return nil, err
@@ -116,6 +121,7 @@ func New(c *corpus.Corpus, opts ...Option) (http.Handler, error) {
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
 	mux.HandleFunc("GET /v1/manifest", s.raw(func() []byte { return s.manifest }))
 	mux.HandleFunc("GET /v1/toc", s.raw(func() []byte { return s.toc }))
+	mux.HandleFunc("GET /v1/toc.sqlite", s.tocSQLite)
 	mux.HandleFunc("GET /v1/books/{title}", s.book)
 	mux.HandleFunc("GET /v1/text/{ref}", s.text)
 	mux.HandleFunc("GET /v1/resolve", s.resolve)
@@ -284,7 +290,29 @@ func BookMeta(h http.Handler) func(*catalog.Book) ([]byte, error) {
 	}
 }
 
-// GET /v1/library: library/manifest.json as written by sefaria-library (§7a).
+// GET /v1/toc.sqlite: the tree of /v1/toc as a SQLite file (testdata/toc_schema.sql), for the
+// app to copy into its database. Gzipped once at load, at the best level.
+func (s *Server) tocSQLite(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("ETag", s.etag)
+	h.Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
+	h.Set("X-Build-Id", s.c.Catalog.BuildID)
+	h.Set("Vary", "Accept-Encoding")
+	if r.Header.Get("If-None-Match") == s.etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	h.Set("Content-Type", "application/vnd.sqlite3")
+	body := s.tocDB
+	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		h.Set("Content-Encoding", "gzip")
+		body = s.tocDBGz
+	}
+	h.Set("Content-Length", strconv.Itoa(len(body)))
+	w.Write(body)
+}
+
+// GET /v1/library: library/manifest.json as written by sefaria-library (§7).
 func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	body, err := os.ReadFile(filepath.Join(s.c.Dir, "library", "manifest.json"))
 	if err != nil {
@@ -294,7 +322,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 	s.send(w, r, http.StatusOK, body)
 }
 
-// libraryExts are the files a build's library directory serves (SERVER_SPEC §7a).
+// libraryExts are the files a build's library directory serves (SERVER_SPEC §7).
 var libraryExts = map[string]bool{".sfb": true, ".sfi": true, ".sfl": true, ".sff": true, ".dict": true}
 
 // GET /v1/library/{file}: a book file, its index file, the links file, the forms table or the

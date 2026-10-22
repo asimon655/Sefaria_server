@@ -1,4 +1,4 @@
-// Package bookfile writes and reads library book files (docs/SERVER_SPEC.md §7a):
+// Package bookfile writes and reads library book files (docs/SERVER_SPEC.md §7):
 // one file per book with its metadata and the text of its default versions, in
 // zlib blocks compressed against one preset dictionary that the whole library
 // shares. The phone keeps a file as downloaded and inflates one block (about

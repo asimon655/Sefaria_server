@@ -1,4 +1,4 @@
-# The search test set (SERVER_SPEC §6.6a), run against a full build by
+# The search test set (SERVER_SPEC §6.6), run against a full build by
 # TestQueries in internal/api (SEFARIA_CORPUS=<corpus root> go test ./internal/api -run TestQueries).
 # DRAFT 2026-10-14: written from memory of the sources; to be checked by hand.
 #

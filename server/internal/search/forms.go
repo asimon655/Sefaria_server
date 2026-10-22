@@ -10,7 +10,7 @@ import (
 	"unicode/utf8"
 )
 
-// The Hebrew forms table (docs/SERVER_SPEC.md §6.6a) tells which other words a
+// The Hebrew forms table (docs/SERVER_SPEC.md §6.6) tells which other words a
 // Hebrew query word also matches: its prefix forms (בשבת, השבת for שבת) and,
 // on request, the other forms of its headwords (אומר, ויאמר for אמר). It is
 // built from Sefaria's word_form and lexicon_entry data only.

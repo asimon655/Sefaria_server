@@ -20,7 +20,7 @@ import (
 	"sefaria/internal/search"
 )
 
-// buildLexicon writes <dir>/hebrew_forms.tsv (SERVER_SPEC §6.6a) from the
+// buildLexicon writes <dir>/hebrew_forms.tsv (SERVER_SPEC §6.6) from the
 // dump's word_form and lexicon_entry and the build's Hebrew vocabulary.
 func buildLexicon(dump, dir string) {
 	start := time.Now()

@@ -1,4 +1,4 @@
-// Package links stores connections between texts (SERVER_SPEC §5 step 6, §6.3.5).
+// Package links stores connections between texts (SERVER_SPEC §5.1 step 6, §6.5).
 //
 // links.bin is a flat array of fixed-size records, each link stored in both
 // directions, sorted by (source book, source start slot). A book's records are

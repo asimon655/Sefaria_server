@@ -16,7 +16,7 @@ import (
 var Langs = []string{"he", "en"}
 
 // A row's rowid is its prior bucket, then its place: its book's position in
-// search order and its slot (SERVER_SPEC §6.6a). FTS5 returns rows in rowid
+// search order and its slot (SERVER_SPEC §6.6). FTS5 returns rows in rowid
 // order, so within a bucket rows come in library order, a book is one range,
 // and the most linked segments (bucket 0) come first.
 const (

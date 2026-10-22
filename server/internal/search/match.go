@@ -4,7 +4,7 @@ import (
 	"strings"
 )
 
-// The matcher is the last word on a hit (docs/SERVER_SPEC.md §6.6a): the index
+// The matcher is the last word on a hit (docs/SERVER_SPEC.md §6.6): the index
 // (FTS5 on the server, block indexes on the phone) only proposes candidate
 // segments, and Match decides, the same way on both sides (the app ports this
 // file and checks it against testdata/match.tsv).

@@ -163,7 +163,7 @@ func TestLibrary(t *testing.T) {
 		"withtext-rashi":    "/v1/links/Genesis.1.1?with_text=1&lang=he,en&book=Rashi_on_Genesis",
 		"withtext-haggadah": "/v1/links/Genesis.2?with_text=1&lang=he,en&book=Pesach_Haggadah",
 		"links-genesis-2":   "/v1/links/Genesis.2",
-		// Search in library order, which the phone reproduces offline (SERVER_SPEC §6.6a).
+		// Search in library order, which the phone reproduces offline (SERVER_SPEC §6.6).
 		"search-he":          "/v1/search?q=he1&lang=he&order=library",
 		"search-prefix":      "/v1/search?q=rash*&lang=he&order=library",
 		"search-phrase-en":   "/v1/search?q=%22en0+x%22&lang=en&order=library",

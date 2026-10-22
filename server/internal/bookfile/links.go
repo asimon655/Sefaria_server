@@ -13,7 +13,7 @@ import (
 	"sefaria/internal/links"
 )
 
-// The library links file (SERVER_SPEC §7a): every book's link records, plus the
+// The library links file (SERVER_SPEC §7): every book's link records, plus the
 // little the phone needs to show them without the target books downloaded: a
 // short entry per book (titles, categories, dependence and schema, to format
 // refs) and the top TOC categories. One file for the whole library: a link joins

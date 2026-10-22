@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-// Ranking (server only, SERVER_SPEC §6.6a): a verified hit's score adds up how
+// Ranking (server only, SERVER_SPEC §6.6): a verified hit's score adds up how
 // each clause matched (its kind, idf and frequency, BM25-style with the
 // segment's length), how close the clauses are, and a prior from the
 // segment's links and whether its book is a text or a commentary, which
