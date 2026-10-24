@@ -266,7 +266,7 @@ Search runs the same pipeline on the server and the phone; only finding candidat
 #### 6.6.1 Normalising and query syntax
 `search.Normalize` (vectors in `internal/search/testdata/normalize.tsv`, shared with the app) strips tags (inline tags such as `<big>` don't split words) and entities, strips niqqud and cantillation, drops quote marks inside words (רש"י → רשי), turns every other non-letter (maqaf included) into a space, unifies final letters, lowercases Latin and folds Latin diacritics. Queries are normalised the same way.
 
-Syntax: words (all must match), `"phrases"`, and `word*` prefixes (at least 2 letters; no forms). A `"` inside a word is gershayim, not a quote. Only default versions are indexed.
+Syntax: words (all must match), `"phrases"`, and `word*` prefixes (at least 2 letters; no forms; online only in the app, since the phone's indexes hold whole-word hashes). A `"` inside a word is gershayim, not a quote. Only default versions are indexed.
 
 #### 6.6.2 Hebrew forms table
 Written by the `lexicon` step from the dump's `word_form` (333 k vocalised forms with headwords from BDB, BDB Aramaic, Jastrow, Klein and Halachic Terminology, most with the refs they occur in) and `lexicon_entry` (108 k entries, with `alt_headwords` and `plural_form`). Only Sefaria's data decides; there are no hand-written word lists.
@@ -320,7 +320,7 @@ The `library` step writes `<build>/library/`: the files a phone downloads to rea
 ### 7.1 Files
 - **Book file** (`<sha256>.sfb`, one per book): `"SFB1"`, header length (uint32 LE), JSON header, then zlib blocks. The header has the book's titles, the dictionary it needs, the metadata block (the `/v1/books` response) and, per default version, its blocks as `[first slot, offset, length]`. A block inflates to whole lines, one per slot, about 64 KB of text (a longer segment gets a block of its own).
 - **Dictionary** (`<sha256>.dict`): one 32 KB zlib preset dictionary, trained once and kept in the corpus root (`library.dict`). Every book file depends on it, so retraining turns an update into a full download. It matters for small books (half are under one block); on 64 KB blocks it gains little (27.1% → 26.2% of raw).
-- **Links file** (`<sha256>.sfl`, one for the library, since a link joins two books): `"SFL1"`, header length, JSON header (link types, top TOC categories, and per book its title, the book file its records belong to, and two spans), then per book a zlib entry (titles, categories, dependence, collective title, schema: enough to group links and format refs into books that aren't downloaded) and its records as zlib-compressed uvarint columns.
+- **Links file** (`<sha256>.sfl`, one for the library, since a link joins two books; an optional download): `"SFL1"`, header length, JSON header (link types, top TOC categories, and per book its title, the book file its records belong to, and two spans), then per book a zlib entry (titles, categories, dependence, collective title, schema: enough to group links and format refs into books that aren't downloaded) and its records as zlib-compressed uvarint columns.
 - **Forms table** (`<sha256>.sff`): `hebrew_forms.tsv`, zlib-compressed (0.96 MB).
 - **Word filters** (`<sha256>.sfw`, one for the library, an optional download): which words each book lacks, so an offline search can skip it without opening its index (§7.3).
 - **`manifest.json`**, served as `/v1/library`: `{"format","build_id","dict":{file,bytes},"books":[{book,he,file,bytes,index,index_bytes}],"links":{…},"forms":{…},"filters":{…}}`.
@@ -338,10 +338,10 @@ The `library` step writes `<build>/library/`: the files a phone downloads to rea
 - Hashes, not ids into a shared word list, so an index depends only on its book and the normaliser and keeps its name across builds. A new normaliser changes every index file, but not the books.
 
 ### 7.3 Word filters
-`<sha256>.sfw`, listed in the manifest as `filters`. The app doesn't use it yet.
+`<sha256>.sfw`, listed in the manifest as `filters`, an optional download in the app (APP_SPEC §6.5).
 - **What it holds:** per book, in manifest order (the offline search order), a binary fuse filter (Graf and Lemire 2022, 8-bit fingerprints) of the full 64-bit `Hash` of every distinct word of its texts, both languages. A filter answers "may this word be in the book?". It never says no for a word the book has, and says yes for about 1 absent word in 256. A query word is checked by reading 3 bytes, which sit within 3 consecutive segments of its filter, so usually one page.
 - **Layout** (little-endian): `"SFW1"`, then uint32s: format, `search.NormalizeVersion`, book count, group size, group count. Then a 56-byte entry per book: its `.sfb`'s sha256, seed (uint64), fingerprints offset, segment length and segment count (uint32 each), 4 zero bytes. Then the fingerprints, `(segment count + 2) × segment length` bytes a filter. The file is meant to be memory-mapped and read in place.
-- **Use offline:** before opening a book's index, check every clause (the word or any of its forms) against the book's filter, and skip the book if one clause fails. Results are identical, because a book holding the words always passes. A filter covers only the book file it names: a book downloaded from an older build is never skipped. `word*` has no filter path.
+- **Use offline:** before opening a book's index, check every clause (the word or any of its forms) against the book's filter, and skip the book if one clause fails. Results are identical, because a book holding the words always passes. A filter covers only the book file it names: a book downloaded from an older build is never skipped. (`word*` has no filter path; the app searches it online only.)
 - **Group filters** (one filter of the words of each run of N books, checked first) are in the format but not built (group size 0). Measured on build 2025-09-21 (`TestLibraryFilters`, laptop, warm), they make the file larger and save only microseconds:
 
   | Group | File | No-hit word: checks / 4 KB pages read / books left |
