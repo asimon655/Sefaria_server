@@ -323,7 +323,7 @@ func (s *Server) library(w http.ResponseWriter, r *http.Request) {
 }
 
 // libraryExts are the files a build's library directory serves (SERVER_SPEC §7).
-var libraryExts = map[string]bool{".sfb": true, ".sfi": true, ".sfl": true, ".sff": true, ".dict": true}
+var libraryExts = map[string]bool{".sfb": true, ".sfi": true, ".sfl": true, ".sff": true, ".sfw": true, ".dict": true}
 
 // GET /v1/library/{file}: a book file, its index file, the links file, the forms table or the
 // dictionary. Files are named by their sha256, so a name always means the same bytes:

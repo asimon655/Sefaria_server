@@ -166,6 +166,17 @@ func checkLibrary(c *corpus.Corpus, fail func(string, ...any)) {
 		fail("library dictionary: %v", err)
 		return
 	}
+	var filters *bookfile.Filters
+	if m.Filters == nil {
+		fail("library: no word filter file")
+	} else if fb, err := os.ReadFile(filepath.Join(dir, m.Filters.File)); err != nil {
+		fail("library filters: %v", err)
+	} else if filters, err = bookfile.OpenFilters(fb); err != nil {
+		fail("library filters: %v", err)
+	} else if len(filters.Books) != len(m.Books) {
+		fail("library filters: %d books, want %d", len(filters.Books), len(m.Books))
+		filters = nil
+	}
 	var size, raw, indexBytes int64
 	var inflate time.Duration
 	for i, e := range m.Books {
@@ -203,6 +214,12 @@ func checkLibrary(c *corpus.Corpus, fail func(string, ...any)) {
 			}
 		}
 		indexBytes += checkIndex(dir, e, f, c, b, fail)
+		if filters != nil {
+			checkFilter(filters, i, e, f, fail)
+		}
+	}
+	if filters != nil {
+		fmt.Printf("ok   library filters: %.1f MB\n", float64(m.Filters.Bytes)/1e6)
 	}
 	if m.Forms != nil {
 		want, err := os.ReadFile(filepath.Join(c.Dir, "hebrew_forms.tsv"))
@@ -298,4 +315,24 @@ func checkIndex(dir string, e bookfile.Entry, f *bookfile.File, c *corpus.Corpus
 		}
 	}
 	return int64(len(p))
+}
+
+// checkFilter checks that book i's word filter is of its book file and holds
+// every word of it.
+func checkFilter(fs *bookfile.Filters, i int, e bookfile.Entry, f *bookfile.File, fail func(string, ...any)) {
+	if fs.SFB[i] != e.File {
+		fail("library filters %s: filter of %s, want %s", e.Book, fs.SFB[i], e.File)
+		return
+	}
+	words, err := bookfile.BookWords(f)
+	if err != nil {
+		fail("library filters %s: %v", e.Book, err)
+		return
+	}
+	for _, h := range words {
+		if !fs.Books[i].Contains(h) {
+			fail("library filters %s: a word missing from its filter", e.Book)
+			return
+		}
+	}
 }

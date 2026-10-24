@@ -25,6 +25,9 @@ type Manifest struct {
 	Books   []Entry `json:"books"`
 	Links   *Entry  `json:"links,omitempty"` // builds with links
 	Forms   *Entry  `json:"forms,omitempty"` // the Hebrew forms table (hebrew_forms.tsv, zlib), builds with one
+	// The word filters (.sfw) of every book, an optional download that lets an
+	// offline search skip books that lack a query word.
+	Filters *Entry `json:"filters,omitempty"`
 }
 
 // Entry is a file in library/, served as /v1/library/<file>. Its name is its
@@ -44,7 +47,8 @@ func (e Entry) SHA256() string { return strings.TrimSuffix(e.File, filepath.Ext(
 
 // BuildLibrary writes the library of corpus c into dir: the dictionary, a book
 // file and an index file per book, the links file (if c has links), the
-// Hebrew forms table (if c has hebrew_forms.tsv) and manifest.json. meta(b) is
+// Hebrew forms table (if c has hebrew_forms.tsv), the word filters and
+// manifest.json. meta(b) is
 // book b's metadata (the /v1/books response). Files of earlier runs that are no
 // longer listed are removed.
 func BuildLibrary(c *corpus.Corpus, dir string, dict []byte, block, workers int, meta func(*catalog.Book) ([]byte, error)) (*Manifest, error) {
@@ -127,8 +131,16 @@ func BuildLibrary(c *corpus.Corpus, dir string, dict []byte, block, workers int,
 		return nil, err
 	}
 
+	// No group filters: the whole pass over a full library takes tens of
+	// microseconds, and groups made the file 10-50% larger.
+	fe, err := BuildFilters(dir, m, dict, 0, workers)
+	if err != nil {
+		return nil, err
+	}
+	m.Filters = &fe
+
 	keep := map[string]bool{m.Dict.File: true, "manifest.json": true}
-	for _, e := range []*Entry{m.Links, m.Forms} {
+	for _, e := range []*Entry{m.Links, m.Forms, m.Filters} {
 		if e != nil {
 			keep[e.File] = true
 		}

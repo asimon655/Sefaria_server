@@ -103,6 +103,24 @@ func TestLibrary(t *testing.T) {
 	if m.Forms == nil {
 		t.Error("no forms table in the manifest")
 	}
+	// The word filters: one per book, of its book file, served like the other files.
+	if m.Filters == nil {
+		t.Fatal("no word filters in the manifest")
+	}
+	fb := get(t, h, "/v1/library/"+m.Filters.File, nil).Body.Bytes()
+	fs, err := bookfile.OpenFilters(fb)
+	must(t, err)
+	if len(fs.Books) != len(m.Books) || fs.Group != 0 || int64(len(fb)) != m.Filters.Bytes {
+		t.Fatalf("filters: %d books, group %d, %d bytes", len(fs.Books), fs.Group, len(fb))
+	}
+	for i, e := range m.Books {
+		if fs.SFB[i] != e.File {
+			t.Errorf("%s: filter of %s", e.Book, fs.SFB[i])
+		}
+		if e.Book == "Leviticus" && !fs.Books[i].Contains(bookfile.Hash("שבת")) {
+			t.Error("Leviticus: שבת not in its filter")
+		}
+	}
 	again, err := bookfile.BuildLibrary(c, dir, testDict, 8, 2, meta)
 	must(t, err)
 	if again.Links.SHA256() != m.Links.SHA256() || again.Books[0].SHA256() != m.Books[0].SHA256() || again.Books[0].Index != m.Books[0].Index {

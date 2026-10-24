@@ -35,7 +35,8 @@ Go module `sefaria` in `server/`:
 | `internal/links` | Link records (`links.bin`) |
 | `internal/search` | Normaliser, forms table, matcher, ranking, FTS5 index (§6.6) |
 | `internal/calendar` | Learning schedules (§6.7) |
-| `internal/bookfile` | Library files: book, index, links and forms files (§7) |
+| `internal/bookfile` | Library files: book, index, links, forms and word filter files (§7) |
+| `internal/fuse` | Binary fuse filters, for the word filter file (§7.3) |
 | `internal/api` | Handlers, JSON writing, errors, rate limit |
 
 ## 3. Refs
@@ -321,7 +322,8 @@ The `library` step writes `<build>/library/`: the files a phone downloads to rea
 - **Dictionary** (`<sha256>.dict`): one 32 KB zlib preset dictionary, trained once and kept in the corpus root (`library.dict`). Every book file depends on it, so retraining turns an update into a full download. It matters for small books (half are under one block); on 64 KB blocks it gains little (27.1% → 26.2% of raw).
 - **Links file** (`<sha256>.sfl`, one for the library, since a link joins two books): `"SFL1"`, header length, JSON header (link types, top TOC categories, and per book its title, the book file its records belong to, and two spans), then per book a zlib entry (titles, categories, dependence, collective title, schema: enough to group links and format refs into books that aren't downloaded) and its records as zlib-compressed uvarint columns.
 - **Forms table** (`<sha256>.sff`): `hebrew_forms.tsv`, zlib-compressed (0.96 MB).
-- **`manifest.json`**, served as `/v1/library`: `{"format","build_id","dict":{file,bytes},"books":[{book,he,file,bytes,index,index_bytes}],"links":{…},"forms":{…}}`.
+- **Word filters** (`<sha256>.sfw`, one for the library, an optional download): which words each book lacks, so an offline search can skip it without opening its index (§7.3).
+- **`manifest.json`**, served as `/v1/library`: `{"format","build_id","dict":{file,bytes},"books":[{book,he,file,bytes,index,index_bytes}],"links":{…},"forms":{…},"filters":{…}}`.
 
 **Nothing build-specific is in a book file**, so an unchanged book keeps its bytes and name across builds, and an update downloads only books whose name changed. (For this reason `/v1/books` no longer depends on the links layout.)
 
@@ -335,9 +337,27 @@ The `library` step writes `<build>/library/`: the files a phone downloads to rea
 - Blocks, not segments: segment postings were 2.5 times the size, and verifying a 64 KB block takes about 1 ms.
 - Hashes, not ids into a shared word list, so an index depends only on its book and the normaliser and keeps its name across builds. A new normaliser changes every index file, but not the books.
 
-### 7.3 Sizes and serving
-- Build 2025-09-21: 6,504 books in 752.9 MB (26.3% of 2,862 MB of default text), index files 109.6 MB (14.6% of the books), links file 19.8 MB (6.63 M records), forms 0.96 MB, dictionary 32 KB.
-- `GET /v1/library/{file}` serves `.sfb`, `.sfi`, `.sfl`, `.sff` and `.dict` with `Cache-Control: public, max-age=31536000, immutable` and `Range`, so a CDN can serve them unchanged. The name is the checksum.
+### 7.3 Word filters
+`<sha256>.sfw`, listed in the manifest as `filters`. The app doesn't use it yet.
+- **What it holds:** per book, in manifest order (the offline search order), a binary fuse filter (Graf and Lemire 2022, 8-bit fingerprints) of the full 64-bit `Hash` of every distinct word of its texts, both languages. A filter answers "may this word be in the book?". It never says no for a word the book has, and says yes for about 1 absent word in 256. A query word is checked by reading 3 bytes, which sit within 3 consecutive segments of its filter, so usually one page.
+- **Layout** (little-endian): `"SFW1"`, then uint32s: format, `search.NormalizeVersion`, book count, group size, group count. Then a 56-byte entry per book: its `.sfb`'s sha256, seed (uint64), fingerprints offset, segment length and segment count (uint32 each), 4 zero bytes. Then the fingerprints, `(segment count + 2) × segment length` bytes a filter. The file is meant to be memory-mapped and read in place.
+- **Use offline:** before opening a book's index, check every clause (the word or any of its forms) against the book's filter, and skip the book if one clause fails. Results are identical, because a book holding the words always passes. A filter covers only the book file it names: a book downloaded from an older build is never skipped. `word*` has no filter path.
+- **Group filters** (one filter of the words of each run of N books, checked first) are in the format but not built (group size 0). Measured on build 2025-09-21 (`TestLibraryFilters`, laptop, warm), they make the file larger and save only microseconds:
+
+  | Group | File | No-hit word: checks / 4 KB pages read / books left |
+  |---|---|---|
+  | none | 51.8 MB | 6,504 / 5,604 / 16 |
+  | 25 | 69.7 MB | 311 / 479 / 0 |
+  | 100 | 62.2 MB | 66 / 146 / 0 |
+  | 500 | 57.1 MB | 14 / 37 / 0 |
+
+  The whole pass over 6,504 books takes 28 µs for a word with no hits, 48 µs for `אמר`, and 132 µs for `"אם אין אני לי מי לי"`. Groups help only cold, first-search page reads, and only for rare words.
+- **What it saves:** a word with no hits leaves 16 books to look up instead of 6,504 (Go, warm: 865 ms of index lookups become under 1 ms). A word in a few books leaves 20–35. It saves nothing for common words or phrases of common words (3,941 books hold all six words of `"אם אין אני לי מי לי"`), and nothing for `word*`.
+- **Building:** reading back the library's books takes 7 s, and building the filters 1 s.
+
+### 7.4 Sizes and serving
+- Build 2025-09-21: 6,504 books in 752.9 MB (26.3% of 2,862 MB of default text), index files 109.6 MB (14.6% of the books), links file 19.8 MB (6.63 M records), forms 0.96 MB, word filters 51.8 MB, dictionary 32 KB.
+- `GET /v1/library/{file}` serves `.sfb`, `.sfi`, `.sfl`, `.sff`, `.sfw` and `.dict` with `Cache-Control: public, max-age=31536000, immutable` and `Range`, so a CDN can serve them unchanged. The name is the checksum.
 - **Codec: zlib.** Android inflates it with no extra library. zstd with a trained dictionary would be 660 MB instead of 753 MB at the same speed, but needs a library on every platform, and zlib's preset dictionary isn't in Apple's Compression framework, .NET or browsers either: an iOS or desktop port would link libz or drop the dictionary (about 776 MB). Decide before release, since a new codec renames every file and every user downloads their library again.
 - Not yet: a signed manifest, sharing books between phones, versions other than the defaults.
 
