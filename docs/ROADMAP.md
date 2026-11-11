@@ -65,7 +65,10 @@ The assessment compared online and offline search on 91 queries over 121 real bo
 - [ ] Decide the library codec before release (zlib now; SERVER_SPEC §7.4), since changing it later makes every user download their library again. Add a signed manifest.
 - [ ] Deploy: a VPS behind Caddy with TLS, optionally a CDN for library files.
 - [ ] Licensing: per-version attribution in the reader, an About screen, a decision on CC-BY-NC versions, and an app name that isn't "Sefaria".
-- [ ] Play Store: signing, a privacy policy (no data collected), a closed test track.
+- [x] Reproducible release builds and a release workflow (2026-11-11, APP_SPEC §8.1): pinned and checksummed inputs, `scripts/reproduce.sh`, GitHub builds a tag twice and attaches the APK and its SHA-256.
+- [ ] First release run on GitHub: confirm a Linux build matches a macOS build byte for byte; add the signing secrets and `SEFARIA_API_BASE_URL`.
+- [ ] Fix the 3 lint errors (`DownloadWorker.kt:79`, `AppNav.kt:232`, `Downloads.kt:245`); they don't block the build.
+- [ ] Play Store: a privacy policy (no data collected), a closed test track.
 
 **Exit:** a closed beta with real users and a crash-free rate above 99.5%.
 

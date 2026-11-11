@@ -175,7 +175,7 @@ Measured on build 2025-09-21:
 - Nothing waits on the main thread: `App` injects its singletons lazily and builds them off the main thread; only the build id is fetched at once. WorkManager is scheduled once the first frame is drawn and the main thread is idle, and a download worker in a process started for a screen waits 2 s more (`Startup.settled`).
 
 ## 7. Networking and privacy
-- `BuildConfig.API_BASE_URL`: debug builds use `http://10.0.2.2:8080` (the host, from the emulator; `-Psefaria.apiBaseUrl=…` changes it, for example `http://localhost:8080` with `adb reverse`) and speak h2c (`-Psefaria.h2c=false` for an HTTP/1.1-only server). Release builds use HTTPS. The server URL can also be changed in Settings. Cleartext is allowed in debug only.
+- `BuildConfig.API_BASE_URL`: debug builds use `http://10.0.2.2:8080` (the host, from the emulator; `-Psefaria.apiBaseUrl=…` changes it, for example `http://localhost:8080` with `adb reverse`) and speak h2c (`-Psefaria.h2c=false` for an HTTP/1.1-only server). Release builds use HTTPS: `-Psefaria.apiBaseUrl`, or `https://sefaria.invalid` until there is a server (the release workflow passes the repository variable `SEFARIA_API_BASE_URL`). The server URL can also be changed in Settings. Cleartext is allowed in debug only.
 - OkHttp: timeouts of 10 s to connect and 20 s to read; gzip is transparent; up to 24 calls at a time to the server (downloads and the reader's requests together).
 - Everything is on the device; there's no analytics. **Backup:** cloud backup and device-to-device transfer carry the preferences, DataStore and `user.db` (bookmarks, history, positions): `data_extraction_rules.xml`. Not `sefaria.db`, which says what this phone has downloaded, nor the downloads.
 
@@ -186,6 +186,12 @@ Measured on build 2025-09-21:
 - **Device (`connectedDebugAndroidTest`):** `DatabaseTest`: the bundled SQLite has FTS5, and the cache trim drops the least recently used entries.
 - **Debug assertions** (`core/Debug.kt`): `debugAssert(condition) { message }` states what the code assumes about its state and data (a book's slot layout, one line per slot in a block, link records in order, the reader's sections being neighbours, a write holding the library's lock). A failed one throws in debug builds and in the JVM tests; a release build has none (`BuildConfig.DEBUG` is constant there). They are not error handling: what the server or a damaged file can really do gets an `AppError`.
 - Not yet: Compose UI tests, Macrobenchmark and baseline profiles.
+
+### 8.1 Release builds
+- **Reproducible:** a release APK is a function of the commit. Inputs are pinned: the Gradle distribution by checksum (`gradle-wrapper.properties`), every plugin and library by SHA-256 (`gradle/verification-metadata.xml`; a mismatch fails the build), the build's JDK (`gradle/gradle-daemon-jvm.properties`), exact versions in `libs.versions.toml`. The APK holds nothing of the machine: no `vcsInfo`, no `dependenciesInfo`. Builds are from a fresh clone, since an incrementally built tree can give other bytes.
+- **`scripts/reproduce.sh -r <tag> [apk]`** builds a tag or commit in a temporary clone, prints its SHA-256 and compares with an APK. Three runs on macOS gave the same hash; Linux against macOS is not yet compared.
+- **CI (`.github/workflows/release.yml`):** on a `v*` tag, a published release or a manual run. It checks that the tag is `v<versionName>`, runs the unit tests, builds twice in separate directories and fails if the bytes differ, then attaches `sefaria-<version>-unsigned.apk`, `SHA256SUMS` and `BUILD_INPUTS`. With the signing secrets (`SIGNING_KEYSTORE_BASE64`, `SIGNING_KEYSTORE_PASSWORD`, `SIGNING_KEY_ALIAS`, `SIGNING_KEY_PASSWORD`) it attaches a signed `sefaria-<version>.apk` too. Not yet run on GitHub.
+- **Changing a dependency:** regenerate the checksums (`--write-verification-metadata sha256`, README) and review that diff. Gradle hashes only the current platform's `aapt2`; the Linux and Windows jars are added by hand.
 
 ## 9. Targets
 | Metric | Target | Status |
