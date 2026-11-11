@@ -71,12 +71,13 @@
     10,
     12,
     6,
-    15
+    15,
+    7
    ],
    "slot_start": 0,
-   "slot_end": 43
+   "slot_end": 50
   },
-  "slots": 43,
+  "slots": 50,
   "versions": null
  },
  {
@@ -251,6 +252,30 @@
    "slot_end": 10
   },
   "slots": 10,
+  "versions": null
+ },
+ {
+  "title": "Tamid",
+  "he": "תמיד",
+  "categories": null,
+  "desc": {},
+  "short_desc": {},
+  "schema": {
+   "key": "Tamid",
+   "en": "Tamid",
+   "address_types": [
+    "Talmud",
+    "Integer"
+   ],
+   "shape": [
+    null,
+    3,
+    4
+   ],
+   "slot_start": 0,
+   "slot_end": 7
+  },
+  "slots": 7,
   "versions": null
  }
 ]

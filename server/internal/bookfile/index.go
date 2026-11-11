@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strings"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/search"
 )
 
@@ -182,6 +183,8 @@ func writeText(data *bytes.Buffer, lang string, blocks int, words map[string][]i
 		} else {
 			bw.rice(e.h - es[i-1].h)
 		}
+		assert.That(len(e.blocks) > 0 && e.blocks[len(e.blocks)-1] < max(blocks, 1) && slices.IsSorted(e.blocks), "a word's blocks %v of %d", e.blocks, blocks)
+		assert.That(i == 0 || es[i-1].h < e.h, "hashes out of order at word %d", i)
 		pw.gamma(uint64(len(e.blocks)))
 		pw.fixed(uint64(e.blocks[0]), width)
 		for j := 1; j < len(e.blocks); j++ {

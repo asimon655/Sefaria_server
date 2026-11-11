@@ -15,6 +15,8 @@ import (
 	"math"
 	"math/bits"
 	"slices"
+
+	"sefaria/internal/assert"
 )
 
 // Filter is a built filter. Fingerprints holds (SegmentCount+2) × SegmentLength
@@ -98,6 +100,11 @@ func New(keys []uint64) (*Filter, error) {
 		}
 		f := &Filter{Seed: splitmix64(&rng), SegmentLength: segLen, SegmentCount: segCount}
 		if f.populate(keys) {
+			if assert.On {
+				for _, k := range keys {
+					assert.That(f.Contains(k), "the filter lacks key %#x of its own set: it must never say no for one", k)
+				}
+			}
 			return f, nil
 		}
 	}

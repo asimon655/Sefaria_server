@@ -1,8 +1,6 @@
 package api
 
 import (
-	"bytes"
-	"compress/gzip"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -35,41 +33,41 @@ type tocJSONNode struct {
 type bilingual struct{ En, He string }
 
 // tocDB turns the /v1/toc JSON into the SQLite file of /v1/toc.sqlite: the tree as
-// toc_node rows in pre-order, and the build id in meta. It returns the file and its gzip.
-func tocDB(toc []byte) (raw, gz []byte, err error) {
+// toc_node rows in pre-order, and the build id in meta.
+func tocDB(toc []byte) (raw []byte, err error) {
 	var t struct {
 		BuildID string        `json:"build_id"`
 		Tree    []tocJSONNode `json:"tree"`
 	}
 	if err := json.Unmarshal(toc, &t); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	dir, err := os.MkdirTemp("", "tocdb")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	path := filepath.Join(dir, "toc.sqlite")
 	db, err := sql.Open("sqlite", path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(tocSchema); err != nil {
-		return nil, nil, fmt.Errorf("schema: %w", err)
+		return nil, fmt.Errorf("schema: %w", err)
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer tx.Rollback()
 	if _, err := tx.Exec(`INSERT INTO meta VALUES('build_id', ?)`, t.BuildID); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	ins, err := tx.Prepare(`INSERT INTO toc_node VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	next := 0
 	var add func(n *tocJSONNode, parent any) error
@@ -95,25 +93,18 @@ func tocDB(toc []byte) (raw, gz []byte, err error) {
 	}
 	for i := range t.Tree {
 		if err := add(&t.Tree[i], nil); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 	}
 	ins.Close()
 	if err := tx.Commit(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if _, err := db.Exec(`VACUUM`); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := db.Close(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	if raw, err = os.ReadFile(path); err != nil {
-		return nil, nil, err
-	}
-	var buf bytes.Buffer
-	zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
-	zw.Write(raw)
-	zw.Close()
-	return raw, buf.Bytes(), nil
+	return os.ReadFile(path)
 }

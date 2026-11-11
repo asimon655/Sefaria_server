@@ -2,6 +2,8 @@ package search
 
 import (
 	"strings"
+
+	"sefaria/internal/assert"
 )
 
 // The matcher is the last word on a hit (docs/SERVER_SPEC.md §6.6): the index
@@ -142,6 +144,14 @@ func Match(tokens []string, q []Clause) (Hit, bool) {
 func Expr(q []Clause) string {
 	var parts []string
 	for _, c := range q {
+		assert.That(len(c) > 0, "an empty clause in %v", q)
+		if assert.On {
+			for i, w := range c {
+				assert.That(w.Text != "" && !strings.ContainsAny(w.Text, "\" *"), "query word %q would break the index expression", w.Text)
+				assert.That(i == 0 || len(w.Forms) == 0, "%q takes forms, but only a clause's first word may", w.Text)
+				assert.That(!w.Prefix || i == len(c)-1, "%q is a prefix, but only a clause's last word may be", w.Text)
+			}
+		}
 		rest := ""
 		for _, w := range c[1:] {
 			rest += " " + w.Text

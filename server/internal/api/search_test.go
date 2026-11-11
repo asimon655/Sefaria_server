@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"sefaria/internal/search"
 )
 
 type searchResp struct {
@@ -68,7 +71,7 @@ func TestSearch(t *testing.T) {
 	if get(t, h, "/v1/search?q=rashi1&lang=he", &r); !slices.Equal(r.refs(), []string{"Rashi_on_Genesis.1.1.2"}) {
 		t.Errorf("rashi1: %v", r.refs())
 	}
-	if get(t, h, "/v1/search?q=en*&book=Gen", &r); len(r.Hits) != 7 {
+	if get(t, h, "/v1/search?q=x&book=Gen", &r); len(r.Hits) != 7 {
 		t.Errorf("book filter: %v", r.refs())
 	}
 	if get(t, h, "/v1/search?q=hag*&lang=he&category=Liturgy", &r); !slices.Equal(r.refs(), []string{"Pesach_Haggadah,_Kadesh.1", "Pesach_Haggadah,_Kadesh.2", "Pesach_Haggadah,_Urchatz.1"}) {
@@ -91,10 +94,10 @@ func TestSearch(t *testing.T) {
 		}
 		return refs
 	}
-	if got := page("/v1/search?q=ha*&lang=he&limit=1&category=Tanakh"); len(got) != 0 {
+	if got := page("/v1/search?q=hag*&lang=he&limit=1&category=Tanakh"); len(got) != 0 {
 		t.Errorf("scattered category leaked the Haggadah: %v", got)
 	}
-	if got := page("/v1/search?q=ra*&lang=he&limit=2&category=Tanakh"); len(got) != 3 {
+	if got := page("/v1/search?q=ras*&lang=he&limit=2&category=Tanakh"); len(got) != 3 {
 		t.Errorf("Rashi across the gap: %v", got)
 	}
 
@@ -104,6 +107,10 @@ func TestSearch(t *testing.T) {
 		"/v1/search?q=x&cursor=!":      400,
 		"/v1/search?q=x&book=Nope":     404,
 		"/v1/search?q=x&category=Nope": 404,
+		"/v1/search?q=" + strings.Repeat("x+", search.MaxQueryWords+1): 400, // too many words
+		"/v1/search?q=" + strings.Repeat("x", search.MaxQueryRunes+1):  400, // too long
+		"/v1/search?q=x" + strings.Repeat("&drop=y", maxDrop+1):        400,
+		"/v1/search?q=" + strings.Repeat("x+", search.MaxQueryWords-1): 200,
 	} {
 		if rec := get(t, h, path, nil); rec.Code != code {
 			t.Errorf("%s: %d, want %d", path, rec.Code, code)
@@ -203,6 +210,11 @@ func TestComplete(t *testing.T) {
 	if len(r.Items) != 1 || r.Items[0].Title != "Pesach Haggadah" {
 		t.Errorf("he: %+v", r.Items)
 	}
+	// a named place in a book (sections_test.go has the rest)
+	get(t, h, "/v1/complete?q=%D7%A7%D7%93%D7%A9", &r) // קדש
+	if len(r.Items) != 1 || r.Items[0].Kind != "section" || r.Items[0].Ref != "Pesach_Haggadah,_Kadesh" || r.Items[0].He != "הגדה של פסח - קדש" {
+		t.Errorf("section: %+v", r.Items)
+	}
 }
 
 func TestLimiter(t *testing.T) {
@@ -223,11 +235,73 @@ func TestLimiter(t *testing.T) {
 	r := httptest.NewRequest("GET", "/", nil)
 	r.RemoteAddr = "127.0.0.1:5000"
 	r.Header.Add("X-Forwarded-For", "6.6.6.6, 1.2.3.4")
-	if ip := clientIP(r); ip != "1.2.3.4" {
-		t.Errorf("behind proxy: %s", ip)
+	r.Header.Add("X-Forwarded-For", "10.0.0.1")
+	for proxies, want := range map[int]string{0: "127.0.0.1", 1: "10.0.0.1", 2: "1.2.3.4", 3: "6.6.6.6", 4: "127.0.0.1"} {
+		if ip := clientIP(r, proxies); ip != want {
+			t.Errorf("behind %d proxies: %s, want %s", proxies, ip, want)
+		}
 	}
-	r.RemoteAddr = "9.9.9.9:5000"
-	if ip := clientIP(r); ip != "9.9.9.9" {
+	r.RemoteAddr = "9.9.9.9:5000" // not our proxy: the header proves nothing
+	if ip := clientIP(r, 1); ip != "9.9.9.9" {
 		t.Errorf("direct: %s", ip)
+	}
+	r.RemoteAddr = "[2001:db8:1:2:3:4:5:6]:5000" // an IPv6 client counts by its /64
+	if ip := clientIP(r, 1); ip != "2001:db8:1:2::/64" {
+		t.Errorf("ipv6: %s", ip)
+	}
+}
+
+// The next page of a ranked search comes from the cached ranking, and a search
+// that finds no free slot is refused instead of queued forever.
+func TestSearchCacheAndSlots(t *testing.T) {
+	h, _ := fixtureCorpus(t)
+	s := h.(*handler).s
+	var a, b searchResp
+	get(t, h, "/v1/search?q=x&limit=3", &a)
+	if len(a.Hits) != 3 || a.Next == "" {
+		t.Fatalf("first page: %+v", a)
+	}
+	if n := s.ranks.order.Len(); n != 1 {
+		t.Fatalf("%d rankings cached, want 1", n)
+	}
+	// every slot taken: a new search is refused, a cached ranking's next page still answers
+	for range cap(s.searching) {
+		s.searching <- struct{}{}
+	}
+	if rec := get(t, h, "/v1/search?q=x&limit=3&cursor="+a.Next, &b); rec.Code != 200 || len(b.Hits) != 3 || b.Hits[0].Ref == a.Hits[0].Ref {
+		t.Errorf("second page from the cache: %d %+v", rec.Code, b)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the client gave up: no need to wait a second for the refusal
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/search?q=en1", nil).WithContext(ctx))
+	if rec.Code != 503 || !strings.Contains(rec.Body.String(), "search_busy") || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("busy: %d %s", rec.Code, rec.Body)
+	}
+	for range cap(s.searching) {
+		<-s.searching
+	}
+	if rec := get(t, h, "/v1/search?q=en1", nil); rec.Code != 200 {
+		t.Errorf("after the slots freed: %d", rec.Code)
+	}
+}
+
+func TestRankCache(t *testing.T) {
+	c := newRankCache(2)
+	now := time.Unix(0, 0)
+	full, part := &ranking{ids: []int64{1}}, &ranking{ids: []int64{2}, partial: true}
+	c.put("a", full, now)
+	c.put("b", part, now)
+	if c.get("a", now) != full || c.get("b", now) != part {
+		t.Fatal("not cached")
+	}
+	if c.get("b", now.Add(partialTTL+time.Second)) != nil || c.get("a", now.Add(24*time.Hour)) != full {
+		t.Error("a partial ranking expires; a complete one doesn't")
+	}
+	c.put("b", part, now)
+	c.get("a", now) // a is now the most recently used
+	c.put("c", full, now)
+	if c.get("b", now) != nil || c.get("a", now) == nil || c.get("c", now) == nil {
+		t.Error("the least recently used ranking should have gone")
 	}
 }

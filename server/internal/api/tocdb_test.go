@@ -81,7 +81,7 @@ func TestTocDBTree(t *testing.T) {
 		Tree []tocJSONNode `json:"tree"`
 	}
 	must(t, json.Unmarshal([]byte(src), &want))
-	raw, _, err := tocDB([]byte(src))
+	raw, err := tocDB([]byte(src))
 	must(t, err)
 	db := openTocDB(t, raw)
 	var build string

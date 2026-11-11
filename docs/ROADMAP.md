@@ -24,8 +24,8 @@ The server and the app work end to end on the full library (6,504 books): readin
 
 ### 2.1 Search fixes (from the assessment of 2026-10-18)
 The assessment compared online and offline search on 91 queries over 121 real books (offline hits equal the server's in every case) and on the whole library. Two of its bugs are fixed since: books whose `alt_structs` hold a null no longer break decoding, and offline search reads the book order from Room instead of loading every book's metadata on every page. Still open, checked again on 2026-10-22:
-- [ ] **Enter before completions arrive skips the ref jump.** Typing `Ber 2a` fast and pressing Enter runs a full-text search for it (`SearchBox`: the ref opens only if completions for this exact text have arrived). Resolve the ref on Enter instead.
-- [ ] **Short prefixes time out.** `שב*` and `של*` give `503 search_failed` after 2 s on every try (`order=library` answers in about 1 s). The app shows an error and doesn't fall back to offline, which it does only on network errors and only for the first page.
+- [x] **Enter before completions arrive skipped the ref jump** (2026-11-10): Enter now asks `/v1/resolve` when the completions haven't come.
+- [x] **Short prefixes timed out** (2026-11-10): a prefix is at least 3 letters (a shorter `word*` matches exactly), a search reads one cursor instead of asking the index again per batch (`שבת*`: 254 ms to 78 ms), and the app turns to the downloaded books on a timeout or a busy server.
 - [ ] **Offline search with a big library, on a phone.** With all 6,504 books downloaded (laptop JVM, `WholeLibrarySearchBench`), a first page takes 0.1–0.2 s cold, and a query with no hits 321 ms cold and 20 ms warm, or 141 and 8 ms with the optional word filter file (SERVER_SPEC §7.3), which skips books that lack a word. `word*` is online only. Still to do: measure on a phone with the whole library, which will be several times slower; if pages are slow there, a time budget per page that returns what it has with a "continue searching" row.
 - [ ] **No ref jump or completion offline.** Pressing Enter on `בראשית א` offline searches the text. Keep the books' titles in Room (APP_SPEC §6.4) and parse refs with the app's parser.
 - [ ] **Completion misses common ways of typing a ref:**
@@ -41,7 +41,7 @@ The assessment compared online and offline search on 91 queries over 121 real bo
 - [ ] **Query quality:** abbreviations collide with words (`ר"ע` searches `רע` and finds "evil"; also `ק"ש`, `ע"ז`, `ר"ה`), and `רבי עקיבא`, `ר' עקיבא`, `ר"ע` share no top hits; `ה'` doesn't match `יהוה` (`ה' אחד` misses Deuteronomy 6:4); spelling variants (`שיעור`/`שעור`; English `Shabbat`/`Sabbath`/`Shabat`, `Chanukah`/`Hanukkah`, `Akiva`/`Akiba`); introductions and bibliographies rank high (a lower prior); bold in snippets includes punctuation.
 - [ ] Check the query test set by hand and grow it past 60 Hebrew queries.
 - [ ] Optional: a light ranking offline (idf from block counts, the server's kind weights), so online and offline show similar first screens.
-- [ ] The 2-core p95 (200 ms against 150 ms; SERVER_SPEC §6.6.5).
+- [ ] The 2-core p95 (200 ms against 150 ms; SERVER_SPEC §6.6.5): measure again, now that rankings are cached for later pages and searches take turns.
 
 ### 2.2 Data in Room (decided 2026-10-22, APP_SPEC §6.4)
 - [ ] **Calendar:** the build writes about 3 years of schedules; the app keeps them in Room and answers a day with one query. Today then works offline indefinitely, with no request per day.
@@ -53,14 +53,15 @@ The assessment compared online and offline search on 91 queries over 121 real bo
 - [ ] Deep links (`sefaria-app://ref/…`, `https://<host>/r/…`).
 - [ ] "Downloaded" badge in the library; Wi-Fi-only downloads.
 - [ ] Recent searches and scopes.
-- [ ] Back up user data: include `sefaria.db` in cloud backup (APP_SPEC §7).
+- [x] Back up user data (2026-11-10): bookmarks, history and positions are in `user.db`, which cloud backup and device transfer carry (APP_SPEC §7).
 - [ ] A Hebrew interface's default text layout follows the interface language.
 - [ ] Optional: a home-screen widget for Daf Yomi or the parasha.
 
 ### 2.4 Release
 - [ ] Measure on a real mid-range phone: cold start, opening a chapter, scroll jank (Macrobenchmark), offline search; add a baseline profile.
-- [ ] Accessibility pass (TalkBack labels, contrast, touch targets) and Compose UI tests for the reader.
-- [ ] Server cold start back under 1 s (1.3 s with search, forms and the SQLite tree).
+- [ ] Accessibility pass on a device (TalkBack: the reader's rows were reworked on 2026-11-10 but not heard; contrast, touch targets) and Compose UI tests for the reader.
+- [ ] Before a beta: migrations for `user.db` instead of the destructive fallback (bookmarks must survive an update), and a way for an old app to learn that the server's formats moved on.
+- [x] Server cold start back under 1 s (2026-11-10: 1.0 s, loading the parts of a build side by side).
 - [ ] Decide the library codec before release (zlib now; SERVER_SPEC §7.4), since changing it later makes every user download their library again. Add a signed manifest.
 - [ ] Deploy: a VPS behind Caddy with TLS, optionally a CDN for library files.
 - [ ] Licensing: per-version attribution in the reader, an About screen, a decision on CC-BY-NC versions, and an app name that isn't "Sefaria".

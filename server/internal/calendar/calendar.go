@@ -8,6 +8,8 @@ import (
 	"os"
 	"slices"
 	"time"
+
+	"sefaria/internal/assert"
 )
 
 // How an entry's date relates to the day asked about.
@@ -110,6 +112,7 @@ func parse(b []byte) (*Calendar, error) {
 			if err := json.Unmarshal(r, &e); err != nil {
 				return nil, err
 			}
+			assert.That(len(ix.dates) == 0 || ix.dates[len(ix.dates)-1] <= e.Date, "schedule %s: %s is out of order; a day is found by binary search", s.ID, e.Date)
 			ix.dates = append(ix.dates, e.Date)
 			ix.diaspora = append(ix.diaspora, flag(e.Diaspora))
 		}

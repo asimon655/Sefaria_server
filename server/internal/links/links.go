@@ -15,6 +15,7 @@ import (
 	"slices"
 	"sort"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/catalog"
 )
 
@@ -89,6 +90,8 @@ func Assemble(ls []Link, books []*catalog.Book) []Rec {
 	for i, r := range recs {
 		out[i] = r.Rec
 		b := books[r.src]
+		assert.That(r.SrcStart < r.SrcEnd && int(r.SrcEnd) <= b.Slots, "link from slots [%d, %d) of %s, which has %d", r.SrcStart, r.SrcEnd, b.Title, b.Slots)
+		assert.That(b.LinksN == 0 || b.LinksOff+b.LinksN == i, "%s: its records are not one run", b.Title)
 		if b.LinksN == 0 {
 			b.LinksOff = i
 		}
@@ -134,10 +137,13 @@ func (t Table) Overlapping(off, n, span, a, b int) []Rec {
 	if n == 0 || len(t) == 0 {
 		return nil
 	}
+	assert.That(a <= b && off >= 0 && (off+n)*RecSize <= len(t), "slots [%d, %d) in records [%d, %d) of %d", a, b, off, off+n, len(t)/RecSize)
 	lo := sort.Search(n, func(i int) bool { return int(t.At(off+i).SrcStart) >= a-span })
 	var out []Rec
 	for i := lo; i < n; i++ {
 		r := t.At(off + i)
+		assert.That(int(r.SrcEnd-r.SrcStart) <= span, "a record spans %d slots, over its book's longest of %d: the search would miss it", r.SrcEnd-r.SrcStart, span)
+		assert.That(i == lo || t.At(off+i-1).SrcStart <= r.SrcStart, "records %d and %d are out of order", off+i-1, off+i)
 		if int(r.SrcStart) >= b {
 			break
 		}

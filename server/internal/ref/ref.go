@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/catalog"
 	"sefaria/internal/hebrew"
 )
@@ -29,7 +30,13 @@ type Ref struct {
 var (
 	ErrUnknownTitle = errors.New("unknown title")
 	ErrBadSection   = errors.New("bad section")
+	ErrTooLong      = errors.New("ref too long")
 )
+
+// MaxLen is the longest input Parse reads, in bytes. The longest ref in the
+// library is under half of it; finding where a title ends tries every
+// separator, so an input of a megabyte would take minutes.
+const MaxLen = 512
 
 func (r Ref) IsRange() bool { return r.To != nil }
 
@@ -39,6 +46,8 @@ func (r Ref) Slots() (int, int, error) {
 	if !n.IsJagged() || len(r.Sections) == 0 {
 		return n.SlotStart, n.SlotEnd, nil
 	}
+	assert.That(len(r.Sections) <= len(n.AddressTypes) && (r.To == nil || len(r.To) == len(r.Sections)),
+		"ref into %s with sections %v to %v at depth %d", r.Book.Title, r.Sections, r.To, len(n.AddressTypes))
 	if n.Shape == nil {
 		return 0, 0, catalog.ErrOutOfRange
 	}
@@ -61,6 +70,9 @@ func (r Ref) Slots() (int, int, error) {
 
 // Parse parses a ref in any accepted form.
 func Parse(c *catalog.Catalog, input string) (Ref, error) {
+	if len(input) > MaxLen {
+		return Ref{}, fmt.Errorf("%w: %d bytes", ErrTooLong, len(input))
+	}
 	s := hebrew.NormalizeTitle(input)
 	book, rest := matchBook(c, s)
 	if book == nil {
@@ -128,7 +140,8 @@ func parseSections(r *Ref, s string) error {
 	s = strings.NewReplacer(` ע"א`, "a", ` ע"ב`, "b", `ע"א`, "a", `ע"ב`, "b", "–", "-").Replace(s)
 	from, to, isRange := strings.Cut(s, "-")
 	depth := len(r.Node.AddressTypes)
-	start, err := parseLabels(r.Node.AddressTypes, splitSections(from))
+	fromTokens := splitSections(from)
+	start, err := parseLabels(r.Node.AddressTypes, fromTokens)
 	if err != nil {
 		return err
 	}
@@ -136,17 +149,21 @@ func parseSections(r *Ref, s string) error {
 	if len(start) > depth {
 		return fmt.Errorf("%w: too many sections", ErrBadSection)
 	}
+	endTokens := splitSections(to)
+	if len(start) == 0 {
+		if len(endTokens) > 0 {
+			return fmt.Errorf("%w: range end without a start", ErrBadSection)
+		}
+		return nil // only separators ("Genesis -"): the node itself
+	}
 	r.Sections = start
-	if !isRange {
-		// a bare daf number ("Nedarim 37") means both amudim
+	if !isRange || len(endTokens) == 0 { // a trailing dash ("Genesis 1-") is no range
 		last := len(start) - 1
-		if r.Node.AddressTypes[last] == "Talmud" && isDigits(splitSections(from)[last]) {
-			r.To = append([]int{}, start...)
-			r.To[last]++
+		if r.Node.AddressTypes[last] == "Talmud" && !hasAmud(fromTokens[last]) {
+			bareDaf(r, last)
 		}
 		return nil
 	}
-	endTokens := splitSections(to)
 	if len(endTokens) > len(start) {
 		return fmt.Errorf("%w: range end longer than start", ErrBadSection)
 	}
@@ -158,6 +175,30 @@ func parseSections(r *Ref, s string) error {
 	r.To = append(append([]int{}, start[:k]...), end...)
 	unoffset(r.Node, r.To, k)
 	return nil
+}
+
+// bareDaf resolves a daf given without an amud ("Nedarim 37", "נדרים לז"), whose amud a is
+// r.Sections[level]: both amudim when the text has both, else the one it has.
+// A tractate's last daf often ends on amud a ("Berakhot 64"), and some start
+// on amud b ("Tamid 25"). With neither, the ref stays the whole daf, and
+// resolving it reports that it is out of range.
+func bareDaf(r *Ref, level int) {
+	b := append([]int{}, r.Sections...)
+	b[level]++
+	has := func(path []int) bool {
+		if r.Node.Shape == nil {
+			return false
+		}
+		_, _, err := r.Node.Shape.Range(path)
+		return err == nil
+	}
+	switch hasA, hasB := has(r.Sections), has(b); {
+	case hasA && !hasB:
+	case hasB && !hasA:
+		r.Sections = b
+	default:
+		r.To = b
+	}
 }
 
 // unoffset turns section labels (already 1-based numbers minus one) at levels
@@ -227,9 +268,11 @@ func parseNumber(t string) (int, error) {
 	return 0, fmt.Errorf("%w: %q", ErrBadSection, t)
 }
 
-func isDigits(s string) bool {
-	_, err := strconv.Atoi(s)
-	return err == nil
+// hasAmud reports whether a daf label names its amud ("2a", "בb" after ע"ב
+// became b); without one ("37", "לז") it means the whole daf.
+func hasAmud(t string) bool {
+	n := len(t)
+	return n > 1 && (t[n-1] == 'a' || t[n-1] == 'b')
 }
 
 // Label formats a 0-based section index ("2a", "12").
@@ -314,6 +357,7 @@ func equal(a, b []int) bool {
 
 // At returns the segment ref of a slot in a book (slot must be in [0, b.Slots)).
 func At(b *catalog.Book, slot int) Ref {
+	assert.That(slot >= 0 && slot < b.Slots, "slot %d of %s, which has %d", slot, b.Title, b.Slots)
 	n := b.Root
 	for !n.IsJagged() {
 		next := n
@@ -328,7 +372,12 @@ func At(b *catalog.Book, slot int) Ref {
 		}
 		n = next
 	}
-	return Ref{Book: b, Node: n, Sections: n.Shape.Path(slot - n.SlotStart)}
+	r := Ref{Book: b, Node: n, Sections: n.Shape.Path(slot - n.SlotStart)}
+	if assert.On {
+		s, e, err := r.Slots()
+		assert.That(err == nil && s == slot && e == slot+1, "slot %d of %s gave %s, which is slots [%d, %d) (%v)", slot, b.Title, r.URL(), s, e, err)
+	}
+	return r
 }
 
 // Section returns the ref without its last level (the section a segment is in).
@@ -344,6 +393,7 @@ func (r Ref) Section() Ref {
 // whole section when the interval is exactly one, or a segment range. An
 // interval that crosses schema nodes is cut at the end of the first node.
 func FromSlots(b *catalog.Book, start, end int) Ref {
+	assert.That(start < end && end <= b.Slots, "slots [%d, %d) of %s, which has %d", start, end, b.Title, b.Slots)
 	s := At(b, start)
 	if end-start <= 1 {
 		return s

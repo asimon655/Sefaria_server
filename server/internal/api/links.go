@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/catalog"
 	"sefaria/internal/links"
 	"sefaria/internal/ref"
@@ -155,6 +156,12 @@ func (s *Server) links(w http.ResponseWriter, r *http.Request) {
 	}
 	withText := q.Get("with_text") == "1"
 	langs := strings.Split(cmpOr(q.Get("lang"), "he"), ",")
+	for _, lang := range langs {
+		if lang != "he" && lang != "en" {
+			s.fail(w, r, http.StatusBadRequest, "bad_param", "lang must be he, en or he,en")
+			return
+		}
+	}
 
 	src := rf.Book
 	groups := map[string]*linkGroup{}
@@ -162,7 +169,9 @@ func (s *Server) links(w http.ResponseWriter, r *http.Request) {
 	texts := 0
 	segmentQuery := rf.Node.IsJagged() && len(rf.Sections) == len(rf.Node.AddressTypes)
 	for _, rec := range s.overlapping(src, start, end, segmentQuery) {
+		assert.That(int(rec.DstBook) < len(s.c.Catalog.Books), "link from %s to book %d of %d", src.Title, rec.DstBook, len(s.c.Catalog.Books))
 		dst := s.c.Catalog.Books[rec.DstBook]
+		assert.That(rec.DstStart < rec.DstEnd && int(rec.DstEnd) <= dst.Slots, "link from %s to slots [%d, %d) of %s, which has %d", src.Title, rec.DstStart, rec.DstEnd, dst.Title, dst.Slots)
 		if only != nil && dst != only {
 			continue
 		}

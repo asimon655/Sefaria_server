@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/hebrew"
 )
 
@@ -175,6 +176,8 @@ func (c *Catalog) Link() {
 		add(b.Title, b)
 		add(b.He, b)
 		linkNode(b.Root, nil, b)
+		assert.That(b.Root.SlotStart == 0 && b.Root.SlotEnd == b.Slots, "%s: its schema covers slots [%d, %d), the book has %d", b.Title, b.Root.SlotStart, b.Root.SlotEnd, b.Slots)
+		assert.That(c.byTitle[hebrew.NormalizeTitle(b.Title)] != nil, "%s: no book answers to its own title", b.Title)
 	}
 	for _, b := range c.Books {
 		for _, t := range b.AltTitles {
@@ -187,10 +190,20 @@ func (c *Catalog) Link() {
 func linkNode(n, parent *Node, b *Book) {
 	n.Parent, n.Book = parent, b
 	if n.Children == nil {
+		size := 0
 		if n.Shape != nil {
-			n.Shape.Finalize()
+			size = n.Shape.Finalize()
 		}
+		assert.That(n.SlotEnd-n.SlotStart == size, "%s, node %q: slots [%d, %d) for a shape of %d", b.Title, n.Key, n.SlotStart, n.SlotEnd, size)
 		return
+	}
+	if assert.On {
+		at := n.SlotStart
+		for _, ch := range n.Children {
+			assert.That(ch.SlotStart == at && ch.SlotEnd >= at, "%s, node %q: slots [%d, %d) don't follow %d", b.Title, ch.Key, ch.SlotStart, ch.SlotEnd, at)
+			at = ch.SlotEnd
+		}
+		assert.That(at == n.SlotEnd, "%s, node %q: its children end at slot %d, it at %d", b.Title, n.Key, at, n.SlotEnd)
 	}
 	n.byTitle = make(map[string]*Node)
 	for _, ch := range n.Children {

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"syscall"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/catalog"
 	"sefaria/internal/links"
 )
@@ -78,7 +79,14 @@ func (c *Corpus) offset(v *catalog.Version, slot int) int64 {
 
 // Lines returns the raw lines (each ending in '\n') of slots [start, end) of version v.
 func (c *Corpus) Lines(v *catalog.Version, start, end int) []byte {
-	return c.text[c.offset(v, start):c.offset(v, end)]
+	assert.That(v != nil, "no version to read slots [%d, %d) of", start, end)
+	assert.That(0 <= start && start <= end, "slots [%d, %d) of version %d", start, end, v.ID)
+	assert.That((v.OffIndex+int64(end))*4+4 <= int64(len(c.offsets)), "slot %d of version %d is past offsets.bin", end, v.ID)
+	a, b := c.offset(v, start), c.offset(v, end)
+	assert.That(a <= b && b <= int64(len(c.text)), "version %d slots [%d, %d): text.txt[%d:%d] of %d bytes", v.ID, start, end, a, b, len(c.text))
+	lines := c.text[a:b]
+	assert.That(len(lines) == 0 || lines[len(lines)-1] == '\n', "version %d slots [%d, %d) don't end at a line end", v.ID, start, end)
+	return lines
 }
 
 // Segments returns the segments of slots [start, end) of version v.
@@ -87,5 +95,7 @@ func (c *Corpus) Segments(v *catalog.Version, start, end int) []string {
 	if len(lines) == 0 {
 		return nil
 	}
-	return strings.Split(string(lines[:len(lines)-1]), "\n")
+	segs := strings.Split(string(lines[:len(lines)-1]), "\n")
+	assert.That(len(segs) == end-start, "version %d slots [%d, %d): %d lines", v.ID, start, end, len(segs))
+	return segs
 }

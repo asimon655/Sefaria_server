@@ -68,6 +68,9 @@ func (s *Server) calendar(w http.ResponseWriter, r *http.Request) {
 	}
 	for _, h := range hits {
 		e := h.Entry
+		if len(e.Refs) == 0 { // the calendar step drops entries without a ref; an older file may have one
+			continue
+		}
 		it := calendarItem{ID: h.Schedule.ID, Title: h.Schedule.Title, Display: e.Display, Note: e.Note, Ref: e.Refs[0], Aliyot: e.Aliyot}
 		if e.Date != date {
 			it.Date = e.Date

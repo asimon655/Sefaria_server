@@ -15,16 +15,20 @@ import (
 	"sefaria/internal/catalog"
 	"sefaria/internal/corpus"
 	"sefaria/internal/links"
+	"sefaria/internal/search"
 )
 
 // Manifest is library/manifest.json, written by BuildLibrary and served as /v1/library.
 type Manifest struct {
-	Format  int     `json:"format"`
-	BuildID string  `json:"build_id"`
-	Dict    Entry   `json:"dict"`
-	Books   []Entry `json:"books"`
-	Links   *Entry  `json:"links,omitempty"` // builds with links
-	Forms   *Entry  `json:"forms,omitempty"` // the Hebrew forms table (hebrew_forms.tsv, zlib), builds with one
+	Format  int    `json:"format"`
+	BuildID string `json:"build_id"`
+	// search.NormalizeVersion of the index files and the word filters: an app
+	// with another normaliser can't use them, and so doesn't download them.
+	Norm  int     `json:"norm"`
+	Dict  Entry   `json:"dict"`
+	Books []Entry `json:"books"`
+	Links *Entry  `json:"links,omitempty"` // builds with links
+	Forms *Entry  `json:"forms,omitempty"` // the Hebrew forms table (hebrew_forms.tsv, zlib), builds with one
 	// The word filters (.sfw) of every book, an optional download that lets an
 	// offline search skip books that lack a query word.
 	Filters *Entry `json:"filters,omitempty"`
@@ -55,7 +59,7 @@ func BuildLibrary(c *corpus.Corpus, dir string, dict []byte, block, workers int,
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	m := &Manifest{Format: Format, BuildID: c.Catalog.BuildID, Books: make([]Entry, len(c.Catalog.Books))}
+	m := &Manifest{Format: Format, BuildID: c.Catalog.BuildID, Norm: search.NormalizeVersion, Books: make([]Entry, len(c.Catalog.Books))}
 	var err error
 	if m.Dict, err = store(dir, dict, ".dict"); err != nil {
 		return nil, err
@@ -166,7 +170,12 @@ func BuildLibrary(c *corpus.Corpus, dir string, dict []byte, block, workers int,
 	if err := enc.Encode(m); err != nil {
 		return nil, err
 	}
-	return m, os.WriteFile(filepath.Join(dir, "manifest.json"), buf.Bytes(), 0o644)
+	// written whole or not at all: a reader never sees half a listing
+	tmp := filepath.Join(dir, "manifest.json.tmp")
+	if err := os.WriteFile(tmp, buf.Bytes(), 0o644); err != nil {
+		return nil, err
+	}
+	return m, os.Rename(tmp, filepath.Join(dir, "manifest.json"))
 }
 
 func buildBook(c *corpus.Corpus, dir string, dict []byte, block int, meta func(*catalog.Book) ([]byte, error), m *Manifest, i int) error {

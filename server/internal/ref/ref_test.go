@@ -41,7 +41,7 @@ func fixtureCatalog() *catalog.Catalog {
 		{Title: "Genesis", He: "בראשית", AltTitles: []string{"Gen.", "Bereshit"},
 			Root: jagged("Genesis", "Genesis", "", pp, sections(31, 25, 24))},
 		{Title: "Berakhot", He: "ברכות",
-			Root: jagged("Berakhot", "Berakhot", "", []string{"Talmud", "Integer"}, sections(0, 0, 10, 12, 6, 15))},
+			Root: jagged("Berakhot", "Berakhot", "", []string{"Talmud", "Integer"}, sections(0, 0, 10, 12, 6, 15, 7))}, // ends on amud a (4a)
 		{Title: "Shulchan Arukh, Orach Chayim", He: "שולחן ערוך, אורח חיים", AltTitles: []string{"SA OC"},
 			Root: jagged("Shulchan Arukh, Orach Chayim", "Shulchan Arukh, Orach Chayim", "", []string{"Siman", "Seif"}, sections(9, 6, 17))},
 		{Title: "Pesach Haggadah", He: "הגדה של פסח", Root: &catalog.Node{Key: "Pesach Haggadah", En: "Pesach Haggadah", Children: []*catalog.Node{
@@ -62,6 +62,9 @@ func fixtureCatalog() *catalog.Catalog {
 			{Key: "Introduction", En: "Introduction", He: "הקדמה", AddressTypes: []string{"Integer", "Integer"},
 				Shape: sections(3, 3, 4), Offsets: &catalog.Offsets{Sub: []int{0, 3, 6}}},
 		}}},
+		// a tractate that starts on amud b and ends on amud a
+		{Title: "Tamid", He: "תמיד",
+			Root: jagged("Tamid", "Tamid", "", []string{"Talmud", "Integer"}, sections(0, 3, 4))},
 	}
 	for _, b := range books {
 		b.Slots = b.Root.Layout(0)
@@ -125,11 +128,17 @@ func TestErrors(t *testing.T) {
 		rangeErr error
 	}{
 		{"Genesiss 1:1", ErrUnknownTitle, nil},
+		{"Genesis " + strings.Repeat("1.", MaxLen), ErrTooLong, nil},
 		{"Genesis 1:1:1", ErrBadSection, nil},
 		{"Genesis x", ErrBadSection, nil},
 		{"Genesis 4:1", nil, catalog.ErrOutOfRange},
 		{"Genesis 1:40", nil, catalog.ErrOutOfRange},
 		{"Berakhot 1a", nil, catalog.ErrOutOfRange},             // empty daf
+		{"Berakhot 1", nil, catalog.ErrOutOfRange},              // a daf with neither amud
+		{"Berakhot 4b", nil, catalog.ErrOutOfRange},             // the last daf has only amud a
+		{"Berakhot 9", nil, catalog.ErrOutOfRange},              // past the end
+		{"Genesis -5", ErrBadSection, nil},                      // a range end without a start
+		{"Genesis 1:2-3:4:5", ErrBadSection, nil},               // a range end longer than its start
 		{"Zohar, Introduction 2:1", nil, catalog.ErrOutOfRange}, // chapter 2 starts at paragraph 4
 	}
 	for _, tc := range cases {

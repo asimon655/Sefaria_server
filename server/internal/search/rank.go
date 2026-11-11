@@ -3,6 +3,8 @@ package search
 import (
 	"math"
 	"slices"
+
+	"sefaria/internal/assert"
 )
 
 // Ranking (server only, SERVER_SPEC §6.6): a verified hit's score adds up how
@@ -38,6 +40,8 @@ type Scored struct {
 
 // Score is the relevance of a hit for q; idf has one value per clause.
 func Score(s Scored, q []Clause, idf []float64, avgLen float64, w Weights) float64 {
+	assert.That(len(s.Hit.Clauses) == len(q) && len(idf) == len(q), "%d clauses, %d matched, %d idf values", len(q), len(s.Hit.Clauses), len(idf))
+	assert.That(s.Tokens > 0 && s.Links >= 0, "a hit of %d tokens with %d links", s.Tokens, s.Links)
 	norm := 1.0
 	if avgLen > 0 {
 		norm = 1 - w.B + w.B*float64(s.Tokens)/avgLen
@@ -98,5 +102,6 @@ func Span(h Hit, lens []int) int {
 			lo++
 		}
 	}
+	assert.That(best != math.MaxInt, "no stretch holds all %d clauses, though every one matched", need)
 	return best
 }

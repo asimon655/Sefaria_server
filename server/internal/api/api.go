@@ -4,20 +4,26 @@ package api
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/calendar"
 	"sefaria/internal/catalog"
 	"sefaria/internal/corpus"
@@ -29,20 +35,26 @@ import (
 const MaxSegments = 2000
 
 type Server struct {
-	c        *corpus.Corpus
-	etag     string
-	toc      []byte
-	tocDB    []byte // toc as SQLite (/v1/toc.sqlite), and its gzip
-	tocDBGz  []byte
-	manifest []byte
-	li       *linkIndex
+	c    *corpus.Corpus
+	etag string
+	toc  []byte // toc.json with the dependent flags, as /v1/toc serves it
+	li   *linkIndex
+
+	// Responses that are the same for every request: built and compressed once.
+	manifest, tocJSON, tocDB *static
+	library                  *static // nil when the build has no library files
 
 	ix        *searchIndex       // nil when the build has no search.sqlite
 	slotLinks [][]uint16         // by book index: each slot's link count (capped), for ranking
+	searching chan struct{}      // a slot per search running now
+	ranks     *rankCache         // the last rankings, for their next pages
 	forms     *search.Forms      // nil when the build has no hebrew_forms.tsv
 	cal       *calendar.Calendar // nil when the build has no calendar.json
-	titles    []titleEntry
+	titles    []titleSuffix
+	sections  []sectionEntry // named places inside books, for /v1/complete
+	sectionIx sectionIndex   // sections by the words of their names
 	lim       *limiter
+	proxies   int // reverse proxies in front (each adds an X-Forwarded-For address)
 }
 
 // Default rate limit of /v1/search and /v1/links?with_text=1, per client.
@@ -66,82 +78,285 @@ func WithRateLimit(rate, burst float64) Option {
 	}
 }
 
-// New returns the API handler; wrap it in Logged to log requests.
+// WithProxies says how many reverse proxies are in front of the server, each
+// adding the address it saw to X-Forwarded-For: 1 behind Caddy (the default), 2
+// with a CDN in front of Caddy, 0 when clients connect directly. The rate limit
+// counts by the client's address, so a wrong number limits the proxy instead.
+func WithProxies(n int) Option {
+	return func(s *Server) { s.proxies = max(n, 0) }
+}
+
+// New returns the API handler; wrap it in Logged to log requests. Close it
+// (it is an io.Closer) to release the search index.
 func New(c *corpus.Corpus, opts ...Option) (http.Handler, error) {
-	s := &Server{c: c, etag: `"` + c.Catalog.BuildID + `"`}
-	var err error
-	if s.toc, err = os.ReadFile(filepath.Join(c.Dir, "toc.json")); err != nil {
-		return nil, err
-	}
-	if s.toc, err = markDependent(s.toc, c.Catalog); err != nil {
-		return nil, fmt.Errorf("toc.json: %w", err)
-	}
-	if s.tocDB, s.tocDBGz, err = tocDB(s.toc); err != nil {
-		return nil, fmt.Errorf("toc.sqlite: %w", err)
-	}
-	if s.manifest, err = os.ReadFile(filepath.Join(c.Dir, "manifest.json")); err != nil {
-		return nil, err
-	}
-	if s.li, err = newLinkIndex(c.Catalog, s.toc); err != nil {
-		return nil, err
-	}
-	if p := filepath.Join(c.Dir, "search.sqlite"); fileExists(p) {
-		ix, err := search.Open(p)
-		if err != nil {
-			return nil, err
-		}
-		if s.ix, err = newSearchIndex(ix, c.Catalog); err != nil {
-			ix.Close()
-			return nil, err
-		}
-		s.slotLinks = slotLinks(c)
-	}
-	if p := filepath.Join(c.Dir, "hebrew_forms.tsv"); fileExists(p) {
-		f, err := os.Open(p)
-		if err != nil {
-			return nil, err
-		}
-		s.forms, err = search.ReadForms(f)
-		f.Close()
-		if err != nil {
-			return nil, err
-		}
-	}
-	if p := filepath.Join(c.Dir, "calendar.json"); fileExists(p) {
-		if s.cal, err = loadCalendar(p, c.Catalog.BuildID); err != nil {
-			return nil, err
-		}
-	}
-	s.titles = titleEntries(c.Catalog)
+	s := &Server{c: c, etag: `"` + c.Catalog.BuildID + `"`, proxies: 1}
 	s.lim = newLimiter(LimitRate, LimitBurst)
 	for _, o := range opts {
 		o(s)
 	}
+	// The parts of a build load side by side: each reads its own file.
+	var load loader
+	libraryID := ""
+	load.do(func() (err error) {
+		if s.toc, err = os.ReadFile(filepath.Join(c.Dir, "toc.json")); err != nil {
+			return err
+		}
+		if s.toc, err = markDependent(s.toc, c.Catalog); err != nil {
+			return fmt.Errorf("toc.json: %w", err)
+		}
+		s.tocJSON = newStatic(s.toc, jsonType, s.etag, cacheDay)
+		s.li, err = newLinkIndex(c.Catalog, s.toc)
+		return err
+	})
+	load.do(func() error {
+		// its own read of toc.json: the dependent flags are all it waits for
+		toc, err := os.ReadFile(filepath.Join(c.Dir, "toc.json"))
+		if err == nil {
+			toc, err = markDependent(toc, c.Catalog)
+		}
+		if err != nil {
+			return fmt.Errorf("toc.json: %w", err)
+		}
+		db, err := tocDB(toc)
+		if err != nil {
+			return fmt.Errorf("toc.sqlite: %w", err)
+		}
+		s.tocDB = newStatic(db, "application/vnd.sqlite3", s.etag, cacheDay)
+		return nil
+	})
+	load.do(func() error {
+		// The listing's ETag is its own checksum, not the build id: the library
+		// step can run again on a build, and the app must then see the new listing.
+		body, err := os.ReadFile(filepath.Join(c.Dir, "library", "manifest.json"))
+		if os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		sum := sha256.Sum256(body)
+		libraryID = hex.EncodeToString(sum[:8])
+		s.library = newStatic(body, jsonType, `"`+libraryID+`"`, cacheDay)
+		return nil
+	})
+	load.do(func() error {
+		p := filepath.Join(c.Dir, "search.sqlite")
+		if !fileExists(p) {
+			return nil
+		}
+		// a search holds a cursor per bucket (library order) and asks for the idf
+		slots := runtime.GOMAXPROCS(0)
+		ix, err := search.Open(p, slots*(search.Buckets+1))
+		if err != nil {
+			return err
+		}
+		if s.ix, err = newSearchIndex(ix, c.Catalog); err != nil {
+			ix.Close()
+			return err
+		}
+		s.searching = make(chan struct{}, slots)
+		s.ranks = newRankCache(rankCacheSize)
+		return nil
+	})
+	load.do(func() error {
+		if fileExists(filepath.Join(c.Dir, "search.sqlite")) {
+			s.slotLinks = slotLinks(c)
+		}
+		return nil
+	})
+	load.do(func() error {
+		f, err := os.Open(filepath.Join(c.Dir, "hebrew_forms.tsv"))
+		if os.IsNotExist(err) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		defer f.Close()
+		s.forms, err = search.ReadForms(f)
+		return err
+	})
+	load.do(func() (err error) {
+		if p := filepath.Join(c.Dir, "calendar.json"); fileExists(p) {
+			s.cal, err = loadCalendar(p, c.Catalog.BuildID)
+		}
+		return err
+	})
+	load.do(func() error { s.titles = titleSuffixes(c.Catalog); return nil })
+	load.do(func() error {
+		s.sections = sectionEntries(c.Catalog)
+		s.sectionIx = newSectionIndex(s.sections)
+		return nil
+	})
+	if err := load.wait(); err != nil {
+		s.Close()
+		return nil, err
+	}
+	manifest, err := os.ReadFile(filepath.Join(c.Dir, "manifest.json"))
+	if err == nil {
+		manifest, err = withLibraryID(manifest, libraryID)
+	}
+	if err != nil {
+		s.Close()
+		return nil, fmt.Errorf("manifest.json: %w", err)
+	}
+	// The manifest is how a client learns that the build changed, so it is asked
+	// for every time (no-cache); an unchanged one still costs only a 304.
+	s.manifest = newStatic(manifest, jsonType, `"`+c.Catalog.BuildID+"-"+libraryID+`"`, "no-cache")
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok\n")) })
-	mux.HandleFunc("GET /v1/manifest", s.raw(func() []byte { return s.manifest }))
-	mux.HandleFunc("GET /v1/toc", s.raw(func() []byte { return s.toc }))
-	mux.HandleFunc("GET /v1/toc.sqlite", s.tocSQLite)
+	mux.HandleFunc("GET /v1/manifest", s.static(func() *static { return s.manifest }))
+	mux.HandleFunc("GET /v1/toc", s.static(func() *static { return s.tocJSON }))
+	mux.HandleFunc("GET /v1/toc.sqlite", s.static(func() *static { return s.tocDB }))
 	mux.HandleFunc("GET /v1/books/{title}", s.book)
-	mux.HandleFunc("GET /v1/text/{ref}", s.text)
+	mux.HandleFunc("GET /v1/text/{ref}", s.limited(s.text, func(r *http.Request) bool { return r.URL.Query().Get("full") == "1" }))
 	mux.HandleFunc("GET /v1/resolve", s.resolve)
 	mux.HandleFunc("GET /v1/links/{ref}", s.limited(s.links, func(r *http.Request) bool { return r.URL.Query().Get("with_text") == "1" }))
 	mux.HandleFunc("GET /v1/complete", s.complete)
 	mux.HandleFunc("GET /v1/search", s.limited(s.search, nil))
 	mux.HandleFunc("GET /v1/calendar", s.calendar)
-	mux.HandleFunc("GET /v1/library", s.library)
+	mux.HandleFunc("GET /v1/library", s.static(func() *static { return s.library }))
 	mux.HandleFunc("GET /v1/library/{file}", s.libraryFile)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such endpoint")
 	})
-	return mux, nil
+	return &handler{mux, s}, nil
+}
+
+// handler is the API's routes and what they hold open.
+type handler struct {
+	http.Handler
+	s *Server
+}
+
+// Close releases the search index. Call it once no request is running.
+func (h *handler) Close() error { return h.s.Close() }
+
+func (s *Server) Close() error {
+	if s.ix != nil {
+		return s.ix.Close()
+	}
+	return nil
+}
+
+// loader runs the steps of a load side by side and keeps the first error.
+type loader struct {
+	wg   sync.WaitGroup
+	once sync.Once
+	err  error
+}
+
+func (l *loader) do(f func() error) {
+	l.wg.Add(1)
+	go func() {
+		defer l.wg.Done()
+		if err := f(); err != nil {
+			l.once.Do(func() { l.err = err })
+		}
+	}()
+}
+
+func (l *loader) wait() error {
+	l.wg.Wait()
+	return l.err
+}
+
+// withLibraryID adds "library" (the listing's checksum, the ETag of /v1/library;
+// "" for a build without library files) to manifest.json, so the one request an
+// app makes at start tells it whether its stored listing is still the server's.
+func withLibraryID(manifest []byte, id string) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(manifest))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil {
+		return nil, err
+	}
+	m["library"] = id
+	var out bytes.Buffer
+	enc := json.NewEncoder(&out)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(m); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(out.Bytes(), []byte("\n")), nil
+}
+
+// ---- static responses ----
+
+const (
+	jsonType = "application/json; charset=utf-8"
+	cacheDay = "public, max-age=86400, stale-while-revalidate=604800"
+)
+
+// A static is a response that is the same for every request while the server
+// runs: its body, the body gzipped once at the best level (nil when that
+// isn't smaller), and its headers.
+type static struct {
+	body, gz           []byte
+	ctype, etag, cache string
+}
+
+func newStatic(body []byte, ctype, etag, cache string) *static {
+	st := &static{body: body, ctype: ctype, etag: etag, cache: cache}
+	if len(body) > gzipMin {
+		var buf bytes.Buffer
+		zw, _ := gzip.NewWriterLevel(&buf, gzip.BestCompression)
+		zw.Write(body)
+		zw.Close()
+		if buf.Len() < len(body) {
+			st.gz = buf.Bytes()
+		}
+	}
+	return st
+}
+
+// static serves the static that get returns; nil is a build without it.
+func (s *Server) static(get func() *static) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		st := get()
+		if st == nil {
+			s.fail(w, r, http.StatusNotFound, "not_found", "this build doesn't have it")
+			return
+		}
+		h := w.Header()
+		h.Set("ETag", st.etag)
+		h.Set("Cache-Control", st.cache)
+		h.Set("X-Build-Id", s.c.Catalog.BuildID)
+		h.Set("Vary", "Accept-Encoding")
+		if etagMatch(r.Header.Get("If-None-Match"), st.etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		h.Set("Content-Type", st.ctype)
+		body := st.body
+		if st.gz != nil && acceptsGzip(r) {
+			h.Set("Content-Encoding", "gzip")
+			body = st.gz
+		}
+		h.Set("Content-Length", strconv.Itoa(len(body)))
+		w.Write(body)
+	}
+}
+
+// etagMatch reports whether an If-None-Match header names etag. The header may
+// list several, or be "*"; a cache in between may have made ours weak (W/"…"),
+// which still matches: the comparison is the weak one of RFC 9110.
+func etagMatch(header, etag string) bool {
+	for header != "" {
+		var t string
+		t, header, _ = strings.Cut(header, ",")
+		t = strings.TrimSpace(t)
+		if t == "*" || strings.TrimPrefix(t, "W/") == etag {
+			return true
+		}
+	}
+	return false
+}
+
+func acceptsGzip(r *http.Request) bool {
+	return strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
 }
 
 // ---- endpoints ----
-
-func (s *Server) raw(body func() []byte) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) { s.send(w, r, http.StatusOK, body()) }
-}
 
 type versionInfo struct {
 	ID      int    `json:"id"`
@@ -237,6 +452,12 @@ func (s *Server) text(w http.ResponseWriter, r *http.Request) {
 		if s.c.Links != nil {
 			ts.Links = s.counts(b, slot, chunkEnd)
 		}
+		if assert.On {
+			n := chunkEnd - slot
+			assert.That(n > 0, "%s: an empty section at slot %d", sec.URL(), slot)
+			assert.That((ts.He == nil || len(ts.He) == n) && (ts.En == nil || len(ts.En) == n) && (ts.Links == nil || len(ts.Links) == n),
+				"%s: %d slots, but %d he, %d en, %d link counts", sec.URL(), n, len(ts.He), len(ts.En), len(ts.Links))
+		}
 		sections = append(sections, ts)
 		slot = chunkEnd
 	}
@@ -288,38 +509,6 @@ func BookMeta(h http.Handler) func(*catalog.Book) ([]byte, error) {
 		}
 		return rec.Body.Bytes(), nil
 	}
-}
-
-// GET /v1/toc.sqlite: the tree of /v1/toc as a SQLite file (testdata/toc_schema.sql), for the
-// app to copy into its database. Gzipped once at load, at the best level.
-func (s *Server) tocSQLite(w http.ResponseWriter, r *http.Request) {
-	h := w.Header()
-	h.Set("ETag", s.etag)
-	h.Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
-	h.Set("X-Build-Id", s.c.Catalog.BuildID)
-	h.Set("Vary", "Accept-Encoding")
-	if r.Header.Get("If-None-Match") == s.etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
-	h.Set("Content-Type", "application/vnd.sqlite3")
-	body := s.tocDB
-	if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
-		h.Set("Content-Encoding", "gzip")
-		body = s.tocDBGz
-	}
-	h.Set("Content-Length", strconv.Itoa(len(body)))
-	w.Write(body)
-}
-
-// GET /v1/library: library/manifest.json as written by sefaria-library (§7).
-func (s *Server) library(w http.ResponseWriter, r *http.Request) {
-	body, err := os.ReadFile(filepath.Join(s.c.Dir, "library", "manifest.json"))
-	if err != nil {
-		s.fail(w, r, http.StatusNotFound, "not_found", "this build has no library files")
-		return
-	}
-	s.send(w, r, http.StatusOK, body)
 }
 
 // libraryExts are the files a build's library directory serves (SERVER_SPEC §7).
@@ -409,22 +598,28 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, status int, code, 
 
 // send writes a cacheable 200 response: the ETag is the build id.
 func (s *Server) send(w http.ResponseWriter, r *http.Request, status int, body []byte) {
+	assert.That(status == http.StatusOK, "send is for 200 responses, not %d: an error must not be cached", status)
 	h := w.Header()
 	h.Set("ETag", s.etag)
-	h.Set("Cache-Control", "public, max-age=86400, stale-while-revalidate=604800")
-	if r.Header.Get("If-None-Match") == s.etag {
+	h.Set("Cache-Control", cacheDay)
+	if etagMatch(r.Header.Get("If-None-Match"), s.etag) {
+		h.Set("X-Build-Id", s.c.Catalog.BuildID)
+		h.Set("Vary", "Accept-Encoding")
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	s.write(w, r, status, body)
 }
 
+// gzipMin is the smallest body worth compressing.
+const gzipMin = 1024
+
 func (s *Server) write(w http.ResponseWriter, r *http.Request, status int, body []byte) {
 	h := w.Header()
-	h.Set("Content-Type", "application/json; charset=utf-8")
+	h.Set("Content-Type", jsonType)
 	h.Set("X-Build-Id", s.c.Catalog.BuildID)
 	h.Set("Vary", "Accept-Encoding")
-	if len(body) > 1024 && strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+	if len(body) > gzipMin && acceptsGzip(r) {
 		h.Set("Content-Encoding", "gzip")
 		w.WriteHeader(status)
 		gz := gzipPool.Get().(*gzip.Writer)
@@ -469,11 +664,40 @@ func (w *statusWriter) WriteHeader(code int) {
 	w.ResponseWriter.WriteHeader(code)
 }
 
+// Unwrap lets http.ResponseController reach the connection (Flush, deadlines).
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+// ReadFrom keeps the connection's own ReadFrom in reach: without it a library
+// file is copied through a buffer here instead of sent by the kernel (sendfile).
+func (w *statusWriter) ReadFrom(r io.Reader) (int64, error) {
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(r)
+	}
+	return io.Copy(struct{ io.Writer }{w.ResponseWriter}, r)
+}
+
 // Logged logs every request.
 func Logged(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		// A panic is a bug (or a failed assertion): log it with the request and
+		// answer 500, rather than cut the connection, which a client reads as
+		// "no network" and answers by going offline.
+		defer func() {
+			if p := recover(); p != nil {
+				if p == http.ErrAbortHandler {
+					panic(p)
+				}
+				slog.Error("panic", "path", r.URL.RequestURI(), "panic", fmt.Sprint(p), "stack", string(debug.Stack()))
+				if sw.status == http.StatusOK && w.Header().Get("Content-Type") == "" {
+					w.Header().Set("Cache-Control", "no-store")
+					w.Header().Set("Content-Type", jsonType)
+					w.WriteHeader(http.StatusInternalServerError)
+					w.Write([]byte(`{"error":{"code":"internal","message":"internal error"}}`))
+				}
+			}
+		}()
 		next.ServeHTTP(sw, r)
 		slog.Info("request", "proto", r.Proto, "method", r.Method, "path", r.URL.RequestURI(), "status", sw.status, "ms", float64(time.Since(start).Microseconds())/1000)
 	})

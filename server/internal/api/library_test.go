@@ -209,8 +209,18 @@ func TestLibraryRoutes(t *testing.T) {
 	must(t, os.MkdirAll(dir, 0o755))
 	must(t, os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"format":1}`), 0o644))
 	must(t, os.WriteFile(filepath.Join(dir, "ab.sfb"), []byte("SFB1...."), 0o644))
-	if rec := get(t, h, "/v1/library", nil); rec.Code != 200 || rec.Body.String() != `{"format":1}` {
-		t.Errorf("manifest: %d %q", rec.Code, rec.Body.String())
+	// the listing is read when the server loads the build
+	h, err := New(c)
+	must(t, err)
+	lib := get(t, h, "/v1/library", nil)
+	if lib.Code != 200 || lib.Body.String() != `{"format":1}` {
+		t.Errorf("manifest: %d %q", lib.Code, lib.Body.String())
+	}
+	// its ETag is its checksum, which /v1/manifest carries as "library"
+	var m struct{ Library string }
+	get(t, h, "/v1/manifest", &m)
+	if etag := lib.Header().Get("ETag"); m.Library == "" || etag != `"`+m.Library+`"` || etag == `"test-build"` {
+		t.Errorf("library ETag %s, manifest says %q", etag, m.Library)
 	}
 	rec := get(t, h, "/v1/library/ab.sfb", nil)
 	if rec.Code != 200 || rec.Body.String() != "SFB1...." || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {

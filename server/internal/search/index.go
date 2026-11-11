@@ -8,6 +8,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/catalog"
 	"sefaria/internal/corpus"
 )
@@ -45,11 +46,18 @@ func Bucket(n int) int {
 }
 
 // RowID is the place of a slot: the rowid in bucket 0, and the order of the library.
-func RowID(pos, slot int) int64 { return int64(pos)<<slotBits | int64(slot) }
+func RowID(pos, slot int) int64 {
+	// pos == posLimit and slot == 1<<slotBits are the ends of ranges
+	assert.That(pos >= 0 && pos <= posLimit && slot >= 0 && slot <= 1<<slotBits, "position %d, slot %d don't fit in a rowid", pos, slot)
+	return int64(pos)<<slotBits | int64(slot)
+}
 
 // InBucket is the rowid of a place in bucket b; place -1 gives the rowid just
 // before the bucket.
-func InBucket(b int, place int64) int64 { return int64(b)<<placeBits + place }
+func InBucket(b int, place int64) int64 {
+	assert.That(b >= 0 && b <= Buckets && place >= -1 && place <= 1<<placeBits, "bucket %d, place %d", b, place)
+	return int64(b)<<placeBits + place
+}
 
 // Place drops the bucket from a rowid.
 func Place(id int64) int64 { return id & (1<<placeBits - 1) }
@@ -208,6 +216,10 @@ func indexBook(c *corpus.Corpus, b *catalog.Book, pos int, lang string, put *sql
 		bucket := Buckets - 1
 		if links != nil {
 			bucket = Bucket(links[slot])
+		}
+		if assert.On {
+			p, sl := SplitRowID(InBucket(bucket, RowID(pos, slot)))
+			assert.That(p == pos && sl == slot, "rowid of position %d, slot %d reads back as %d, %d", pos, slot, p, sl)
 		}
 		if _, err := put.Exec(InBucket(bucket, RowID(pos, slot)), t); err != nil {
 			return fmt.Errorf("%s slot %d: %w", b.Title, slot, err)

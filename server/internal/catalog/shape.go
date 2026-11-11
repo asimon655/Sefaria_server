@@ -3,6 +3,8 @@ package catalog
 import (
 	"encoding/json"
 	"errors"
+
+	"sefaria/internal/assert"
 )
 
 // Shape is the shape of a jagged array: at the segment level it is just a
@@ -60,6 +62,7 @@ func (s *Shape) Range(path []int) (int, int, error) {
 
 // Path is the inverse of Range for a single slot: the full section path of slot.
 func (s *Shape) Path(slot int) []int {
+	assert.That(slot >= 0 && slot < s.Size, "slot %d of a shape of %d", slot, s.Size)
 	var p []int
 	cur := s
 	for cur != nil {

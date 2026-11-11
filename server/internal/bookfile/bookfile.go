@@ -23,6 +23,7 @@ import (
 	"io"
 	"strings"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/catalog"
 )
 
@@ -112,6 +113,7 @@ func Write(w io.Writer, b *catalog.Book, meta []byte, lines func(v *catalog.Vers
 			if err != nil {
 				return err
 			}
+			assert.That(n > 0 && rest[cut-1] == '\n', "%s %s: a block of %d lines that doesn't end at a line end", b.Title, lang, n)
 			t.Blocks = append(t.Blocks, [3]int64{int64(slot), s.Off, s.Len})
 			slot += n
 			rest = rest[cut:]
@@ -200,6 +202,7 @@ func (f *File) Segments(lang string, start, end int) ([]string, error) {
 				return nil, err
 			}
 			lines := strings.Split(strings.TrimSuffix(string(p), "\n"), "\n")
+			assert.That(len(lines) == next-first, "%s %s block %d: %d lines for slots [%d, %d)", f.Book, lang, i, len(lines), first, next)
 			out = append(out, lines[max(start-first, 0):min(end, next)-first]...)
 		}
 		return out, nil

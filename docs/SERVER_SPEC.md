@@ -12,7 +12,7 @@ _Describes the server as built (build `2025-09-21-20261013T2345`). Companion doc
 
 **Not goals:** user accounts, sync, source sheets or writes of any kind (user data stays on the phone); full parity with sefaria.org (topics, manuscripts, sheets).
 
-**KISS.** Choose the simplest design that meets the targets, and add complexity only when a measurement asks for it. Data is in plain files where possible (`text.txt` and `hebrew_forms.tsv` work with `grep`); the server is one process with no hot reload, no caches of its own (the OS page cache is enough) and no background jobs. Dependencies: the Mongo driver's BSON reader (builder), `modernc.org/sqlite` (pure Go, no cgo) and `klauspost/compress` (to train the library dictionary).
+**KISS.** Choose the simplest design that meets the targets, and add complexity only when a measurement asks for it. Data is in plain files where possible (`text.txt` and `hebrew_forms.tsv` work with `grep`); the server is one process with no hot reload, no background jobs and one cache of its own (the last search rankings, §6.6.3; for the rest the OS page cache is enough). Dependencies: the Mongo driver's BSON reader (builder), `modernc.org/sqlite` (pure Go, no cgo) and `klauspost/compress` (to train the library dictionary).
 
 ## 2. Overview
 
@@ -38,6 +38,7 @@ Go module `sefaria` in `server/`:
 | `internal/bookfile` | Library files: book, index, links, forms and word filter files (§7) |
 | `internal/fuse` | Binary fuse filters, for the word filter file (§7.3) |
 | `internal/api` | Handlers, JSON writing, errors, rate limit |
+| `internal/assert` | Debug assertions (§9) |
 
 ## 3. Refs
 
@@ -80,9 +81,11 @@ end      := section ( "." section )*              right-aligned:
 **Parsing:**
 1. Match the longest known title prefix (English or Hebrew, primary or alternate, and `term` titles), ignoring case and whitespace, with `_` as a space.
 2. Descend complex nodes by title; skip default nodes.
-3. Parse the sections by the node's address types (`:`, `.` and spaces all separate).
+3. Parse the sections by the node's address types (`:`, `.` and spaces all separate). A daf without an amud (`Nedarim 37`, `נדרים לז`) is both amudim, or the one the text has: a tractate's last daf often ends on amud a (`Berakhot 64` is `Berakhot.64a`) and some start on amud b. A trailing dash (`Genesis 1-`) is no range.
 4. Check against the book's shape: a well-formed ref out of range is `ref_out_of_range`.
 5. The result is `Ref{book, node, sections, toSections}`, which resolves to slots `[start, end)`.
+
+An input over 512 bytes is refused (`bad_ref`): the longest real ref is under half of that, and finding where a title ends tries every separator.
 
 `internal/ref/testdata/vectors.tsv` holds the test vectors (input → canonical → human → Hebrew → slot range) on a fixture catalog. The app's Kotlin parser runs the same file (APP_SPEC §8).
 
@@ -151,8 +154,8 @@ The full corpus step takes about 5 min and stays within bounded memory (it strea
 ### 6.1 Conventions
 - Read-only `GET` under `/v1`; JSON is `application/json; charset=utf-8`. Every response has `X-Build-Id`.
 - Go `net/http`. Over TLS (`-tls-cert`, `-tls-key`): HTTP/2 by ALPN and HTTP/1.1. Plain HTTP: HTTP/1.1 and HTTP/2 with prior knowledge (h2c), which the app's debug builds use. In production Caddy terminates TLS (HTTP/2 and HTTP/3 to the app) and speaks HTTP/1.1 to the server.
-- **Caching:** `ETag: "<build_id>"` and `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`; `If-None-Match` gives `304`. Library files are named by their sha256 and served `immutable` (§7).
-- **Compression:** gzip at the fast level for JSON over 1 KB. `/v1/toc.sqlite` is gzipped once at load at the best level.
+- **Caching:** `ETag: "<build_id>"` and `Cache-Control: public, max-age=86400, stale-while-revalidate=604800`; `If-None-Match` gives `304`, also when it lists several ETags or a cache in between made ours weak (`W/"…"`). Two responses differ: `/v1/manifest` is `no-cache` (it is how a client learns that the build changed, so it is asked for every time; an unchanged one is a `304`), and `/v1/library` has its own checksum as its ETag (§7.1). Library files are named by their sha256 and served `immutable` (§7).
+- **Compression:** gzip at the fast level for JSON over 1 KB. The responses that are the same for every request (`/v1/manifest`, `/v1/toc`, `/v1/toc.sqlite`, `/v1/library`) are gzipped once at load at the best level: `/v1/library` went from 17 ms and 658 KB a request to 4 ms and 632 KB, `/v1/toc` from 7 ms and 248 KB to 1 ms and 209 KB.
 - **Errors:** a status and `{"error":{"code":"…","message":"…"}}`, with `Cache-Control: no-store`.
 
 | Code | Status | When |
@@ -162,13 +165,16 @@ The full corpus step takes about 5 min and stays within bounded memory (it strea
 | `ref_not_found`, `ref_out_of_range`, `book_not_found`, `version_not_found`, `not_found` | 404 | |
 | `rate_limited` | 429 | With `Retry-After` (§8) |
 | `search_failed`, `search_unavailable`, `calendar_unavailable` | 503 | Search timed out (2 s) or the build has no index or calendar |
-| `internal` | 500 | |
+| `search_busy` | 503 | With `Retry-After`: every search slot was taken for a second (§6.6.3) |
+| `internal` | 500 | A bug: the handler panicked (logged with its stack) |
+
+A query over 32 words or 300 letters, and a ref over 512 bytes, are `bad_param` / `bad_ref`.
 
 ### 6.2 Endpoints
 
 | Path | Returns |
 |---|---|
-| `/v1/manifest` | The build's `manifest.json` |
+| `/v1/manifest` | The build's `manifest.json`, plus `library`: the checksum of the build's library listing (the ETag of `/v1/library`; `""` without library files) |
 | `/v1/toc` | Ordered category tree (§6.3.2) |
 | `/v1/toc.sqlite` | The same tree as a SQLite file for the app's database (§6.3.3) |
 | `/v1/books/{title}` | Book metadata, schema, alt structs and versions (§6.3.4) |
@@ -237,7 +243,7 @@ The response is grouped by section, so every segment ref is `section.ref + "." +
 |---|---|---|
 | `/v1/text`, one chapter | p99 < 5 ms | 92–105 k req/s plain, 38 k gzipped, p99 ≤ 2 ms |
 | Memory | < 200 MB RSS without page cache | Heap 186 MB (catalog 131, forms table 21, slot links 7) |
-| Cold start | < 1 s | 1.3 s with search, forms table and `toc.sqlite` (570 ms before them): over target |
+| Cold start | < 1 s | 1.0 s: the parts of a build load side by side (1.5 s one after another) |
 | `/v1/search` | p95 < 150 ms | 84 ms on all cores, **200 ms on 2 cores** (§6.6.5) |
 
 ### 6.5 Links
@@ -266,7 +272,7 @@ Search runs the same pipeline on the server and the phone; only finding candidat
 #### 6.6.1 Normalising and query syntax
 `search.Normalize` (vectors in `internal/search/testdata/normalize.tsv`, shared with the app) strips tags (inline tags such as `<big>` don't split words) and entities, strips niqqud and cantillation, drops quote marks inside words (רש"י → רשי), turns every other non-letter (maqaf included) into a space, unifies final letters, lowercases Latin and folds Latin diacritics. Queries are normalised the same way.
 
-Syntax: words (all must match), `"phrases"`, and `word*` prefixes (at least 2 letters; no forms; online only in the app, since the phone's indexes hold whole-word hashes). A `"` inside a word is gershayim, not a quote. Only default versions are indexed.
+Syntax: words (all must match), `"phrases"`, and `word*` prefixes (at least 3 letters, a shorter one matches exactly: before its first row the index merges the lists of every word with the prefix, 0.4 s for `שב*` against 35 ms for `שבת*`; no forms; online only in the app, since the phone's indexes hold whole-word hashes). A query has at most 32 words and 300 letters. A `"` inside a word is gershayim, not a quote. Only default versions are indexed.
 
 #### 6.6.2 Hebrew forms table
 Written by the `lexicon` step from the dump's `word_form` (333 k vocalised forms with headwords from BDB, BDB Aramaic, Jastrow, Klein and Halachic Terminology, most with the refs they occur in) and `lexicon_entry` (108 k entries, with `alt_headwords` and `plural_form`). Only Sefaria's data decides; there are no hand-written word lists.
@@ -281,7 +287,10 @@ Written by the `lexicon` step from the dump's `word_form` (333 k vocalised forms
 - `search.sqlite`: one contentless FTS5 table per language (`he`, `en`; `content=''`, `columnsize=0`, `tokenize='unicode61 remove_diacritics 2'`) over normalised text; the text itself stays in `text.txt`. Format 2 adds `df_he`/`df_en` (rows per token, for idf), a `books(pos, title)` table, and `meta` (format, rows and tokens per language). 3.22 M Hebrew and 0.67 M English rows, 1.06 GB. The server refuses an index whose titles aren't in its catalog.
 - **Library order** puts texts first, then commentaries and targumim (`IsDependent`), each in TOC order.
 - **rowid** = `bucket << 40 | position in library order << 24 | slot`. The bucket is a coarse link prior: 0 for 16+ links, 1 for 4–15, 2 for 1–3, 3 for none. FTS5 returns rows in rowid order, so candidates come most-linked first, in library order within a bucket. A book is up to 4 rowid runs; a scope is a merged set of runs.
-- A ranked search verifies candidates on all cores and stops at **2,000 matches or 100,000 verified tokens** (verifying is most of the cost: about 60 µs a candidate). The budget depends only on the build and the query, so every page sees the same ranking; results end there (`total`).
+- A ranked search verifies candidates on all cores and stops at **2,000 matches or 100,000 verified tokens** (verifying is most of the cost: about 60 µs a candidate). The budget depends only on the build and the query, so every page sees the same ranking; results end there (`total`). A third limit is time: after 1.5 s it ranks what it has.
+- **One cursor a search**, not a query per batch of candidates: the index's cost before its first row (merging a prefix's words) is paid once. The whole library is one rowid range, so its search opens one cursor; a scope opens one per bucket and run. Library order merges one cursor per bucket.
+- **The last 256 rankings are kept** (up to 18 KB each), so the next page of a search, a third of the requests, is a lookup (2 ms) instead of the same search again. A ranking cut short by time depends on the load, and is kept for a minute only.
+- **Searches run a few at a time** (one slot per core): each verifies on every core, so more at once only make all of them slower. One that finds no slot within a second is `search_busy` with `Retry-After: 1`; a page of a cached ranking needs no slot.
 - **Score** (`search.Score`), per clause BM25-style: idf × kind weight (exact 1, prefix 0.85, form 0.6) × saturated term frequency (k1 = 1.2, b = 0.3: at 0.75 short quotes and bibliographies beat the Mishnah they quote). Proximity: with several clauses, half their idf divided by 1 + the extra words in the shortest window holding all of them. Priors multiply: × (1 + 0.3 · ln(1 + the segment's links)), and × 1.5 for a text. The server counts each slot's links at startup (`[]uint16` per book).
 - `order=library` merges the buckets back into library order, in two tiers like the phone.
 
@@ -292,7 +301,7 @@ Written by the `lexicon` step from the dump's `word_form` (333 k vocalised forms
 - `expand=0` (exact only), `forms=all`, `drop=<form>` (repeatable; forms the user turned off), `order=library`.
 - Response: `{"lang","hits":[{ref,human,he_ref,book,snippet,match}],"forms":{"<word>":["<form>",…]},"total","next"}`. Snippets are the original text without tags, cut to 40 words around the first match, with matching words in `<b>`. The cursor is `r<offset base 36>` for ranked results, the last place (prefixed `2.` in tier 2) for library order.
 
-`/v1/complete?q=&limit=` returns `{"items":[{kind,ref,title,he,book}]}`: the query as a ref first when it parses as one below the book level, then books whose title (en, he or alternate) starts with the query, then books with a title word starting with it ("Orach" → Shulchan Arukh, Orach Chayim); primary titles rank above alternate ones, then TOC order. About 1 ms.
+`/v1/complete?q=&limit=` returns `{"items":[{kind,ref,title,he,book}]}`: the query as a ref first when it parses as one below the book level, then books whose title (en, he or alternate) starts with the query, then books with a title word starting with it ("Orach" → Shulchan Arukh, Orach Chayim); primary titles rank above alternate ones, then TOC order. Then up to 20 `"section"` items: named places in books, from the schemas (named nodes with text) and the alt structures, with a parasha's seven refs as its aliyot (Rishon … Shvi'i, ראשון … שביעי) and a parasha named "Parashat X"/"פרשת X". Each query word must start a word of the place's own name or of a name above it (its parents, its book's titles), and at least one must be in its own name, so "סידור אשכנז מנחה" finds that siddur's Minchah, "בראשית ראשון" the first aliyah of Bereshit, and "Genesis" alone no section. They rank by how few words of their own name the query leaves out, then by how near the names matched above them are, then texts before commentaries, TOC order and depth; one book gives at most 3 while other books match. `title`/`he` are the path ("Siddur Ashkenaz - Weekday - Minchah"), `ref` opens it. Some 40,000 places in the full library. Nothing is scanned: the titles are kept as the sorted suffixes that start at each of their words, so one binary search finds the titles with the query at their start or at the start of a later word; the places are found through the sorted words of their own names, and the best twenty come off a heap. A query takes 5–90 µs, and 0.5–2 ms for a single letter that starts tens of thousands of names (it was 4–9 ms for every query when each one read every title and place). `BenchmarkComplete` measures it on a full build.
 
 #### 6.6.5 Quality and latency
 - **Test set:** `internal/search/testdata/queries.tsv`: a query, its parameters, refs that must be in the top 20, and refs that must not match. `SEFARIA_CORPUS=<corpus root> go test ./internal/api -run TestQueries` runs it on a full build; lines starting with `!` are known gaps, reported without failing. 59 lines, all pass; 2 known gaps (full against defective spelling: שיעור / שִׁעוּר). It's a first draft written from memory and still needs checking by hand.
@@ -303,8 +312,8 @@ Written by the `lexicon` step from the dump's `word_form` (333 k vocalised forms
   | Ranked | 33 / 84 / 116 ms | 87 / **200** / 263 ms |
   | Library | 7 / 25 / 64 ms | 7 / 25 / 64 ms |
 
-  A single ranked query takes 40–120 ms on 2 cores; a phrase of very common words (`"אם אין אני לי מי לי"`) about 450 ms, which is FTS5's own cost. On a 2-vCPU VPS, 8 concurrent ranked searches exceed the 150 ms p95: options are a bigger VPS, a lower budget, or caching candidate lists for later pages (30% of requests).
-- **Known weaknesses** (ROADMAP lists the work): abbreviations collide with words (`ר"ע` → `רע`); `ה'` doesn't match `יהוה`; no spelling variants (full and defective Hebrew, `Shabbat`/`Sabbath`); `word*` on a short common prefix (`שב*`) times out with 503; introductions and bibliographies rank high.
+  A single ranked query takes 40–120 ms on 2 cores; a phrase of very common words (`"אם אין אני לי מי לי"`) about 450 ms, which is FTS5's own cost. On a 2-vCPU VPS, 8 concurrent ranked searches exceed the 150 ms p95: options were a bigger VPS, a lower budget, or caching candidate lists for later pages (30% of requests). The rankings are cached now and searches take turns (§6.6.3); this table was measured before both and hasn't been measured again.
+- **Known weaknesses** (ROADMAP lists the work): abbreviations collide with words (`ר"ע` → `רע`); `ה'` doesn't match `יהוה`; no spelling variants (full and defective Hebrew, `Shabbat`/`Sabbath`); introductions and bibliographies rank high.
 
 ### 6.7 Calendar
 - The `calendar` step reads the dump's schedules and resolves every ref against the build's catalog into `calendar.json`: per schedule `{id, title{en,he}, kind, entries:[{date, diaspora?, display{en,he}, refs, aliyot?, haftarot?, note?}]}`, each ref as `{ref, human, he_ref, book}`. 54,916 entries, 18 MB. The server refuses a calendar from another build and keeps entries as raw JSON until a day asks for them (20 MB of heap).
@@ -323,7 +332,7 @@ The `library` step writes `<build>/library/`: the files a phone downloads to rea
 - **Links file** (`<sha256>.sfl`, one for the library, since a link joins two books; an optional download): `"SFL1"`, header length, JSON header (link types, top TOC categories, and per book its title, the book file its records belong to, and two spans), then per book a zlib entry (titles, categories, dependence, collective title, schema: enough to group links and format refs into books that aren't downloaded) and its records as zlib-compressed uvarint columns.
 - **Forms table** (`<sha256>.sff`): `hebrew_forms.tsv`, zlib-compressed (0.96 MB).
 - **Word filters** (`<sha256>.sfw`, one for the library, an optional download): which words each book lacks, so an offline search can skip it without opening its index (§7.3).
-- **`manifest.json`**, served as `/v1/library`: `{"format","build_id","dict":{file,bytes},"books":[{book,he,file,bytes,index,index_bytes}],"links":{…},"forms":{…},"filters":{…}}`.
+- **`manifest.json`**, served as `/v1/library`: `{"format","build_id","norm","dict":{file,bytes},"books":[{book,he,file,bytes,index,index_bytes}],"links":{…},"forms":{…},"filters":{…}}`. `norm` is `search.NormalizeVersion` of the index files and word filters: an app with another normaliser doesn't download them. Its ETag is its own checksum (also `library` in `/v1/manifest`), not the build id: the library step can run again on a build, and an app must then see the new listing. The server reads it once, at load.
 
 **Nothing build-specific is in a book file**, so an unchanged book keeps its bytes and name across builds, and an update downloads only books whose name changed. (For this reason `/v1/books` no longer depends on the links layout.)
 
@@ -362,14 +371,17 @@ The `library` step writes `<build>/library/`: the files a phone downloads to rea
 - Not yet: a signed manifest, sharing books between phones, versions other than the defaults.
 
 ## 8. Operations
-- **Run:** `sefaria-server -corpus ../corpus -addr :8080` serves the build `CURRENT` points to. Flags: `-tls-cert`, `-tls-key`, `-rate-limit` (requests a second per client; 0 turns it off for load tests).
-- **Updates:** no hot reload. Run `sefaria-build` on a new dump (it moves `CURRENT` when the check passes), then restart; startup takes about a second and the server is stateless. The ETag changes with the build; library files of unchanged books keep their names.
-- **Abuse protection:** a per-client token bucket (5 requests/s, burst 30) on `/v1/search` and `/v1/links?with_text=1`. Behind a loopback proxy the client is the last `X-Forwarded-For` address.
+- **Run:** `sefaria-server -corpus ../corpus -addr :8080` serves the build `CURRENT` points to. Flags: `-tls-cert`, `-tls-key`, `-rate-limit` (requests a second per client; 0 turns it off for load tests), `-proxies` (reverse proxies in front: 1 behind Caddy, 2 with a CDN before it, 0 for none).
+- **Updates:** no hot reload. Run `sefaria-build` on a new dump (it moves `CURRENT` when the check passes), then restart; startup takes about a second and the server is stateless. On SIGTERM or SIGINT it stops accepting, lets the requests in flight finish (up to 10 s) and exits, so a restart drops nothing. The ETag changes with the build; library files of unchanged books keep their names.
+- **Abuse protection:** a per-client token bucket (5 requests/s, burst 30) on `/v1/search`, `/v1/links?with_text=1` and `/v1/text?full=1`. A client is an IPv4 address or an IPv6 /64. Behind proxies it is the address the outermost one saw: with `-proxies n`, the nth from the end of `X-Forwarded-For` (anything before it came from the client). Queries and refs have a size limit (§6.1), and searches a concurrency limit (§6.6.3).
+- **Assertions:** the code states what it assumes about its state and data with `assert.That` (`internal/assert`); a failed one panics with its message. They are in every build except `go build -tags release`, which compiles them out. The server logs `assertions=true|false` at start.
 - **Logs:** one structured line per request (slog: protocol, path, status, ms).
 - **Planned deploy:** one VPS (2 vCPU / 4 GB / 40 GB SSD) with systemd and Caddy (TLS, HTTP/3); optionally a CDN in front, since everything is cacheable. Not done yet.
 
 ## 9. Testing
 - **Refs:** `vectors.tsv` round trips (canonical ↔ human ↔ Hebrew) on the fixture catalog, shared with the app.
+- **Assertions** (§8) run in every test and in the check step, on the whole build: slot layouts, text offsets, link records in order and in range, rowids, index blocks, filters holding their own keys.
+- **Fuzzing:** `go test ./internal/ref -fuzz FuzzParse` and `./internal/search -fuzz FuzzQuery`: no input may panic, an accepted ref must format and parse back to the same slots, and a normalised query must be what the index expects.
 - **The check step** on every build: every book has a default version, every version has one line per slot, no ref contains `default`; golden refs (`Genesis.1`, `Genesis.1.30-2.2`, `Berakhot.2a`, `Shulchan_Arukh,_Orach_Chayim.1.1`, a default-node commentary, a complex book's introduction, a Talmud range across dafim, …) parse to the expected segment count and contain expected text; and every library file is read back: each book's text line by line against the corpus, each book's link records against `links.bin`, every index word found in its block, and the forms table equal to the TSV.
 - **API:** handler tests on a small fixture corpus (`internal/api`), including HTTP/2 over TLS and h2c, ETags, errors, calendar, search, links and `toc.sqlite`.
 - **Server–app contract:** `TestLibrary` writes the app's library fixture (the fixture corpus's library files and that server's responses); the app's `LibraryTest` checks that its offline answers equal them. Shared vector files: `vectors.tsv`, `fixture_catalog.json`, `normalize.tsv`, `match.tsv`, `forms.tsv`, `toc_schema.sql`.

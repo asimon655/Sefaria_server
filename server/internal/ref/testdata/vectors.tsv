@@ -24,3 +24,14 @@ Ohr LaYesharim on Jerusalem Talmud Yoma, Introduction 2	Ohr_LaYesharim_on_Jerusa
 Zohar, Introduction 2:4	Zohar,_Introduction.2.4	Zohar, Introduction 2:4	זהר, הקדמה ב:ד	3	4
 Zohar, Introduction 2:4-6	Zohar,_Introduction.2.4-6	Zohar, Introduction 2:4-6	זהר, הקדמה ב:ד-ו	3	6
 זהר, הקדמה א:ב-ג:ח	Zohar,_Introduction.1.2-3.8	Zohar, Introduction 1:2-3:8	זהר, הקדמה א:ב-ג:ח	1	8
+# A daf without an amud is both amudim, or the one amud the text has (a tractate's first or last daf).
+Berakhot 4	Berakhot.4a	Berakhot 4a	ברכות ד ע"א	43	50
+ברכות ד	Berakhot.4a	Berakhot 4a	ברכות ד ע"א	43	50
+ברכות ג	Berakhot.3a-3b	Berakhot 3a-3b	ברכות ג ע"א-ג ע"ב	22	43
+Berakhot 4:2	Berakhot.4a.2	Berakhot 4a:2	ברכות ד ע"א:ב	44	45
+Tamid 1	Tamid.1b	Tamid 1b	תמיד א ע"ב	0	3
+Tamid 2	Tamid.2a	Tamid 2a	תמיד ב ע"א	3	7
+Tamid 1b:2-2a:1	Tamid.1b.2-2a.1	Tamid 1b:2-2a:1	תמיד א ע"ב:ב-ב ע"א:א	1	4
+# A trailing dash is no range.
+Genesis 1-	Genesis.1	Genesis 1	בראשית א	0	31
+Genesis -	Genesis	Genesis	בראשית	0	80

@@ -3,9 +3,12 @@ package corpus
 import (
 	"bufio"
 	"encoding/binary"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"sefaria/internal/assert"
 	"sefaria/internal/catalog"
 )
 
@@ -36,6 +39,8 @@ func (w *Writer) Add(v *catalog.Version, lines []string) {
 	var buf [4]byte
 	var rel uint32
 	for _, line := range lines {
+		assert.That(!strings.Contains(line, "\n"), "a segment of version %q holds a line break: it would shift every slot after it", v.Title)
+		assert.That(uint64(rel)+uint64(len(line))+1 <= math.MaxUint32, "version %q is over 4 GB: its offsets are uint32", v.Title)
 		binary.LittleEndian.PutUint32(buf[:], rel)
 		w.ow.Write(buf[:])
 		w.tw.WriteString(line)

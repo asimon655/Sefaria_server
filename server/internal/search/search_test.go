@@ -96,7 +96,7 @@ func TestSearch(t *testing.T) {
 		}
 	}
 	db.Close()
-	ix, err := Open(path)
+	ix, err := Open(path, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
