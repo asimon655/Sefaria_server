@@ -51,6 +51,7 @@ func strategies() []Strategy {
 		{Name: "no-filter", Group: "index", Desc: "Production without the optional word filter file", Norm: v1, Mode: "prefix", Index: "block"},
 		{Name: "segment-index", Group: "index", Desc: "Index postings per segment instead of per 64 KB block: verify only segments holding the words", Norm: v1, Mode: "prefix", Index: "seg", Filter: true},
 		{Name: "trigram-index", Group: "index", Desc: "Index the trigrams of every word per block: also serves word* and substrings offline", Norm: v1, Mode: "prefix", Index: "tri", Filter: false},
+		{Name: "pair-index", Group: "index", Desc: "Block index of words plus adjacent word pairs: a phrase looks up its pairs, so blocks that hold the words apart are never inflated", Norm: v1, Mode: "prefix", Index: "pair", Filter: true},
 		{Name: "fts5", Group: "index", Desc: "SQLite FTS5 on the phone (contentless, as the server's search.sqlite), text still read from the book files", Norm: v1, Mode: "prefix", Index: "fts"},
 		{Name: "exact", Group: "expansion", Desc: "No forms: only the word as typed (expand=0)", Norm: v1, Mode: "off", Index: "block", Filter: true},
 		{Name: "all-forms", Group: "expansion", Desc: "All forms of the word's headwords from the lexicon (forms=all)", Norm: v1, Mode: "all", Index: "block", Filter: true},
@@ -200,14 +201,19 @@ func NewEngine(s Strategy, lib *Library, tmp string) *Engine {
 					if s.Index == "seg" {
 						unit = int32(t.First(bi) + j)
 					}
+					prev := ""
 					for _, tok := range norm.Tokens(seg) {
+						if s.Index == "pair" && prev != "" {
+							p.add(pairHash(prev, tok), unit)
+						}
+						prev = tok
 						h := bookfile.Hash(tok)
 						words[h] = struct{}{}
 						if s.Spelling {
 							vocab[tok] = true
 						}
 						switch s.Index {
-						case "block", "seg":
+						case "block", "seg", "pair":
 							p.add(h, unit)
 						case "tri":
 							for _, g := range trigrams(tok, false) {
@@ -217,7 +223,7 @@ func NewEngine(s Strategy, lib *Library, tmp string) *Engine {
 					}
 				}
 			}
-			if s.Index == "block" || s.Index == "seg" || s.Index == "tri" {
+			if s.Index == "block" || s.Index == "seg" || s.Index == "tri" || s.Index == "pair" {
 				units := len(t.Blocks)
 				if s.Index == "seg" {
 					units = t.Slots
@@ -412,7 +418,7 @@ func (e *Engine) Search(q Query, limit int) (hits []Hit, c Cost, unsupported boo
 	for _, t := range terms {
 		prefix = prefix || t.Prefix
 	}
-	if prefix && (e.S.Index == "block" || e.S.Index == "seg" || e.S.Index == "sfi") {
+	if prefix && (e.S.Index == "block" || e.S.Index == "seg" || e.S.Index == "sfi" || e.S.Index == "pair") {
 		return nil, c, true // hashed whole words can't serve word*
 	}
 	lang := "en"
@@ -559,6 +565,26 @@ func (e *Engine) candidates(t *Text, cl []search.Clause, exact bool, c *Cost) []
 	var acc []int32
 	first := true
 	for _, cla := range cl {
+		if e.S.Index == "pair" && len(cla) >= 2 {
+			for i := 0; i+1 < len(cla); i++ {
+				var u []int32
+				for _, a := range alternatives(cla[i], exact) {
+					for _, b := range alternatives(cla[i+1], exact) {
+						c.Lookups++
+						u = union(u, p[pairHash(a, b)])
+					}
+				}
+				if first {
+					acc, first = u, false
+				} else {
+					acc = intersect(acc, u)
+				}
+				if len(acc) == 0 {
+					return []int32{}
+				}
+			}
+			continue
+		}
 		for _, w := range cla {
 			var u []int32
 			for _, a := range alternatives(w, exact) {
@@ -581,6 +607,9 @@ func (e *Engine) candidates(t *Text, cl []search.Clause, exact bool, c *Cost) []
 	}
 	return acc
 }
+
+// pairHash is the key of two adjacent tokens.
+func pairHash(a, b string) uint64 { return bookfile.Hash(a + "\x00" + b) }
 
 func (e *Engine) triLookup(p Postings, w string, prefix bool, c *Cost) []int32 {
 	var acc []int32

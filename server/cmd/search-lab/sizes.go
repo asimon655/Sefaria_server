@@ -22,6 +22,7 @@ func sizes(args []string) {
 	build := fs.String("build", "/home/user/data/full/CURRENT", "build directory")
 	out := fs.String("out", "lab-sizes.json", "results file")
 	workers := fs.Int("workers", 4, "parallel books")
+	only := fs.String("only", "", "comma-separated variants (default: all)")
 	fs.Parse(args)
 	start := time.Now()
 	lib, err := OpenLibrary(*build)
@@ -41,6 +42,16 @@ func sizes(args []string) {
 		{"ktiv-full/block", &Norm{Name: "ktiv-full", Ktiv: "full"}, "block"},
 		{"marks-divine/block", &Norm{Name: "marks", Marks: true, Divine: true}, "block"},
 		{"aramaic-alef/block", &Norm{Name: "alef", AramaicAlef: true}, "block"},
+		{"v1/pair", &Norm{Name: "v1"}, "pair"},
+	}
+	if *only != "" {
+		var keep []variant
+		for _, v := range vs {
+			if slices.Contains(strings.Split(*only, ","), v.key) {
+				keep = append(keep, v)
+			}
+		}
+		vs = keep
 	}
 	type tot struct {
 		Index, Filter, Keys int64
@@ -100,7 +111,10 @@ func sizes(args []string) {
 								if v.kind == "seg" {
 									unit = int32(t.First(bi) + j)
 								}
-								for _, w := range tk {
+								for wi, w := range tk {
+									if v.kind == "pair" && wi > 0 {
+										p.add(pairHash(tk[wi-1], w), unit)
+									}
 									h := bookfile.Hash(w)
 									ws[h] = struct{}{}
 									if v.kind == "tri" {
